@@ -121,6 +121,16 @@ QFrame#RouteCard[active="true"] {
     background-color: #f8fbff;
     border: 1px solid #93c5fd;
 }
+QFrame#ScheduleSubRouteBox {
+    background-color: transparent;
+    border: none;
+    border-top: 1px solid #e2e8f0;
+}
+QLabel#SubRouteItem {
+    font-size: 12px;
+    color: #334155;
+    padding: 2px 4px;
+}
 QFrame#InfoBox {
     background-color: #f8fafc;
     border: 1px solid #dbeafe;
@@ -260,6 +270,36 @@ QPushButton#CardToggle[active="true"] {
     background-color: #eff6ff;
     border-color: #93c5fd;
     color: #2563eb;
+}
+QPushButton#CardToggle:disabled {
+    background-color: #f8fafc;
+    border-color: #e2e8f0;
+    color: #94a3b8;
+}
+QPushButton#ScheduleMasterBtn {
+    border-radius: 8px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #ffffff;
+}
+QPushButton#ScheduleMasterBtn[active="true"] {
+    background-color: #16a34a;
+    border-color: #16a34a;
+    color: #ffffff;
+}
+QPushButton#ScheduleMasterBtn[active="true"]:hover {
+    background-color: #15803d;
+    border-color: #15803d;
+}
+QPushButton#ScheduleMasterBtn[active="false"] {
+    background-color: #dc2626;
+    border-color: #dc2626;
+    color: #ffffff;
+}
+QPushButton#ScheduleMasterBtn[active="false"]:hover {
+    background-color: #b91c1c;
+    border-color: #b91c1c;
 }
 QCheckBox {
     spacing: 7px;
@@ -653,7 +693,7 @@ class OutputPathDialog(QDialog):
 class LogWindow(QDialog):
     """실행 로그 비모달 팝업."""
 
-    def __init__(self, parent: QWidget | None, lines: list[str], on_clear):
+    def __init__(self, parent: QWidget | None, lines: list[str], on_clear, on_replay=None, replay_enabled: bool = False):
         super().__init__(parent)
         self.setWindowTitle("실행 로그")
         self.resize(780, 460)
@@ -670,6 +710,12 @@ class LogWindow(QDialog):
         lay.addWidget(self.text_box, 1)
 
         bar = QHBoxLayout()
+        self.replay_btn = QPushButton("결과 다시보기")
+        self.replay_btn.setObjectName("PrimaryBtn")
+        if on_replay is not None:
+            self.replay_btn.clicked.connect(on_replay)
+        self.set_replay_enabled(replay_enabled and on_replay is not None)
+        bar.addWidget(self.replay_btn)
         bar.addStretch()
         clear_btn = QPushButton("비우기")
         close_btn = QPushButton("닫기")
@@ -678,6 +724,15 @@ class LogWindow(QDialog):
         bar.addWidget(clear_btn)
         bar.addWidget(close_btn)
         lay.addLayout(bar)
+
+    def set_replay_enabled(self, enabled: bool) -> None:
+        enabled_flag = bool(enabled)
+        self.replay_btn.setEnabled(enabled_flag)
+        self.replay_btn.setToolTip(
+            "최근 단건 일정 조회 결과 팝업을 다시 엽니다."
+            if enabled_flag
+            else "최근 단건 일정 조회 결과가 없습니다."
+        )
 
     def append_line(self, line: str) -> None:
         self.text_box.appendPlainText(line.rstrip("\n"))

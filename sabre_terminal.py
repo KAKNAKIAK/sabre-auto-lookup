@@ -22,7 +22,9 @@ PUSH_RESEND_INTERVAL = 300.0  # Okta 푸시 실패/만료 시 5분 간격 재전
 MAX_PUSH_RESENDS = 5
 SESSION_EXPIRY_RE = re.compile(r"SESSION\s+EXPIRED|TIMED\s+OUT|SIGN\s+IN\s+AGAIN|NOT\s+SIGNED\s+IN|RE-?AUTH|INVALID_CREDENTIALS|세션.*만료", re.I)
 FARE_PRESENT_RE = re.compile(r"(?:\b\d+-|(?:^|\n)\s*(?:FARE|TOTAL))\s*KRW\s*[\d,]+", re.I)
-LONG_SELL_FAIL_RE = re.compile(r"\b(?:UC|UN|LL|HL|NO)\b|UNABLE|RESTRICTED|DOES NOT OPERATE|CHECK|FORMAT", re.I)
+LONG_SELL_FAIL_RE = re.compile(r"\b(?:UC|UN|LL|HL|NO|CN)\d*\b|UNABLE|RESTRICTED|DOES NOT OPERATE|CHECK|FORMAT|NO\s+ITIN", re.I)
+WC_FAIL_RE = re.compile(r"\b(?:UC|UN|LL|HL|NO)\d*\b|UNABLE|NOT\s+ALLOWED|RESTRICTED|INVALID|FORMAT|CHECK\s+LINE", re.I)
+AVAIL_EMPTY_RE = re.compile(r"NO\s+(?:FLIGHT|SCHED|SERVICE|AVAIL)", re.I)
 CHROME_PATHS = (Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
                 Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"))
 
@@ -122,6 +124,10 @@ class Terminal(Page):
         term.mode = "CDP"
         term.long_sell = True
         term._ls_fallbacks = 0
+        term._ls_sold_streak = 0
+        term._ls_skip_left = 0
+        term._has_itin = False
+        term._price_cmd = "WPNCB"
         # S02 Error(line address) 모달은 X로 닫으면 호스트 세션이 비활성화되므로 Next -> Finish로 해제한다.
         for _ in range(6):
             if not term.eval(S02_MODAL_JS):
@@ -288,63 +294,277 @@ class Terminal(Page):
 
 
 def find_flight(term: Terminal, command: str, airline: str, number: int, day: str, settle: float) -> dict | None:
+    term._avail_valid = False
     text = term.cmd(command, settle=settle)
     if day not in text:
         return None
     seen_lines: set[int] = set()
+    had_rows = False
     for page_idx in range(4):
         rows = c.parse_availability(text)
+        if rows:
+            had_rows = True
         row = c.find_row(rows, airline, number)
         if row:
+            term._avail_valid = True
             return row
         page_lines = {r["line"] for r in rows}
         if not page_lines or (page_idx > 0 and page_lines.issubset(seen_lines)):
+            term._avail_valid = had_rows or bool(AVAIL_EMPTY_RE.search(text))
             return None
         seen_lines.update(page_lines)
         if page_idx == 3:
+            term._avail_valid = had_rows
             return None
         text = term.cmd("1*", settle=settle)  # 지정편이 첫 화면에 없으면 다음 페이지
         if "NO MORE" in text.upper() or "END OF" in text.upper():
+            term._avail_valid = had_rows
             return None
+    term._avail_valid = had_rows
     return None
 
 
-def _price_itinerary(term: Terminal, airline: str, org: str, dst: str, out_no: int, ret_no: int,
-                     d1: str, d2: str, pax: int, fare_only: bool, settle: float) -> int | str:
-    text = term.cmd("WPNCB", settle=settle)
+def _check_baggage(term: Terminal, text: str, settle: float) -> list[bool] | None:
+    bag = c.parse_baggage_status(text)
+    if bag is not None:
+        return bag
+    return c.parse_baggage_status(term.cmd("WP*BAG", settle=settle))
+
+
+def _can_jump_to_ok(order: list[str], cur_cls: str, ok_cls: str, nil_set: set[str]) -> bool:
+    if not ok_cls or cur_cls not in order or ok_cls not in order:
+        return False
+    i_ok, i_cur = order.index(ok_cls), order.index(cur_cls)
+    return i_ok < i_cur and all(k in nil_set for k in order[i_ok + 1 : i_cur])
+
+
+def _upgrade_for_baggage(
+    term: Terminal,
+    route: dict,
+    dep: date,
+    ret: date,
+    wp_text: str,
+    fare: int,
+    settle: float,
+    avail_rows: list[dict | None] | None = None,
+    prechecked_bag: list[bool] | None = None,
+) -> int | str:
+    """WPNCB 결과 중 위탁수하물 미포함(NIL) 구간만 상위 이코노미 클래스로 올려 첫 수하물 포함 운임을 찾는다."""
+    bag = prechecked_bag if prechecked_bag is not None else _check_baggage(term, wp_text, settle)
+    if bag is None or all(bag):
+        return fare
+    airline, org, dst = route["airline"], route["origin"], route["destination"]
+    out_no, ret_no = c.flight_no(route["depFlight"], airline), c.flight_no(route["retFlight"], airline)
+    pax, fare_only = c.route_pax(route), c.route_fare_only(route)
+    d1, d2 = c.ddmmm(dep), c.ddmmm(ret)
+    c1, c2 = c.parse_booked_classes(wp_text, airline)
+    if not c1 or not c2:
+        c1, c2 = c.parse_booked_classes(term.cmd("*I", settle=settle), airline)
+    if not c1 or not c2:
+        return fare
+    cur = [c1, c2]
+    bag_cache = getattr(term, "_bag_cache", None)
+    if bag_cache is None:
+        bag_cache = {}
+        term._bag_cache = bag_cache
+    cache = bag_cache.setdefault((airline, org, dst), {"nil": set(), "ok": "", "order": []})
+    for i in (0, 1):
+        if not bag[i]:
+            cache["nil"].add(cur[i])
+
+    rows: list[dict | None] = list(avail_rows) if avail_rows else [None, None]
+    cands: list[list[str] | None] = [None, None]
+
+    def get_cands(idx: int) -> list[str]:
+        if cands[idx] is not None:
+            return cands[idx]
+        if rows[idx] is None:
+            d_leg, frm, to, no = (dep, org, dst, out_no) if idx == 0 else (ret, dst, org, ret_no)
+            rows[idx] = find_flight(term, f"1{c.ddmmm(d_leg)}{frm}{to}¥{airline}", airline, no, c.ddmmm(d_leg), settle)
+        if rows[idx] is None:
+            cands[idx] = []
+            return cands[idx]
+        cls_map = rows[idx]["classes"]
+        keys = list(cls_map.keys())
+        econ = keys[keys.index("Y"):] if "Y" in cls_map else [k for k in keys if k not in c.PREMIUM]
+        if econ and len(econ) >= len(cache["order"]):
+            cache["order"] = econ
+        cands[idx] = [k for k in c.higher_economy_classes(cls_map, cur[idx], pax=pax) if k not in cache["nil"]]
+        return cands[idx]
+
+    def try_wc(idx: int, target_cls: str) -> bool:
+        out = term.cmd(f"WC{idx + 1}{target_cls}", settle=settle)
+        if not out.strip() or WC_FAIL_RE.search(out):
+            return False
+        cur[idx] = target_cls
+        return True
+
+    def price_current() -> tuple[int | str, str]:
+        txt = term.cmd("WP", settle=settle)
+        val = c.parse_wpncb(txt, airline, org, dst, out_no, ret_no, d1, d2, pax=pax, fare_only=fare_only)
+        return val, txt
+
+    # 이전 날짜에서 확인한 첫 수하물 포함 클래스 사이에 미검증 클래스가 없으면 가용조회 없이 바로 점프한다.
+    nil_legs = [i for i in (0, 1) if not bag[i]]
+    if cache["ok"] and all(
+        rows[i] is None and _can_jump_to_ok(cache["order"], cur[i], cache["ok"], cache["nil"])
+        for i in nil_legs
+    ):
+        if [i for i in nil_legs if try_wc(i, cache["ok"])]:
+            val, wp_txt = price_current()
+            if isinstance(val, int):
+                b2 = _check_baggage(term, wp_txt, settle)
+                if b2 is None or all(b2):
+                    term._last_wpncb = wp_txt
+                    term._last_reason = ""
+                    return val
+                bag = b2
+                for i in (0, 1):
+                    if not bag[i]:
+                        cache["nil"].add(cur[i])
+
+    # shortcut: 가용 화면의 이코노미 클래스 순서가 운임 오름차순과 일치한다고 가정하고 단계별 상향 탐색한다.
+    for _ in range(24):
+        nil_legs = [i for i in (0, 1) if not bag[i]]
+        if not nil_legs:
+            break
+        for idx in nil_legs:
+            leg_cands = get_cands(idx)
+            moved = False
+            while leg_cands:
+                nxt = leg_cands.pop(0)
+                if nxt in cache["nil"] or nxt == cur[idx]:
+                    continue
+                if try_wc(idx, nxt):
+                    moved = True
+                    break
+            if not moved:
+                term._last_reason = "위탁수하물 포함 좌석 마감"
+                return c.SOLD
+        val, wp_txt = price_current()
+        if not isinstance(val, int) and len(nil_legs) == 1:
+            other = 1 - nil_legs[0]
+            other_cands = get_cands(other)
+            while other_cands and not isinstance(val, int):
+                nxt_other = other_cands.pop(0)
+                if nxt_other != cur[other] and try_wc(other, nxt_other):
+                    val, wp_txt = price_current()
+        if not isinstance(val, int):
+            if val == c.SOLD:
+                continue
+            term._last_reason = "위탁수하물 포함 운임 계산 실패"
+            return c.ERR
+        b2 = _check_baggage(term, wp_txt, settle)
+        if b2 is None:
+            term._last_wpncb = wp_txt
+            term._last_reason = ""
+            return val
+        bag = b2
+        for i in (0, 1):
+            if not bag[i]:
+                cache["nil"].add(cur[i])
+        if all(bag):
+            for i in nil_legs:
+                cand_ok = cur[i]
+                if not cache["ok"] or (
+                    cand_ok in cache["order"]
+                    and cache["ok"] in cache["order"]
+                    and cache["order"].index(cand_ok) > cache["order"].index(cache["ok"])
+                ):
+                    cache["ok"] = cand_ok
+            term._last_wpncb = wp_txt
+            term._last_reason = ""
+            return val
+    term._last_reason = "위탁수하물 포함 좌석 마감"
+    return c.SOLD
+
+
+def _price_itinerary(
+    term: Terminal,
+    airline: str,
+    org: str,
+    dst: str,
+    out_no: int,
+    ret_no: int,
+    d1: str,
+    d2: str,
+    pax: int,
+    fare_only: bool,
+    settle: float,
+    *,
+    include_baggage: bool = False,
+    route: dict | None = None,
+    dep: date | None = None,
+    ret: date | None = None,
+    avail_rows: list[dict | None] | None = None,
+) -> int | str:
+    price_cmd = getattr(term, "_price_cmd", "WPNCB")
+    text = term.cmd(price_cmd, settle=settle)
     if "NO LOWER FARE" in text.upper() and not FARE_PRESENT_RE.search(text):
         text = term.cmd("WP", settle=settle)
     term._last_wpncb = text
     res = c.parse_wpncb(text, airline, org, dst, out_no, ret_no, d1, d2, pax=pax, fare_only=fare_only)
     if isinstance(res, int):
         term._last_reason = ""
+        if include_baggage and route is not None and dep is not None and ret is not None:
+            if price_cmd == "WPNC":
+                bag = _check_baggage(term, text, settle)
+                if bag is None or all(bag):
+                    return res
+                # WPNC는 세그 클래스를 바꾸지 않으므로 NIL 구간 보정 전에 WPNCB로 양구간 최저 클래스를 맞춘다.
+                rebook_txt = term.cmd("WPNCB", settle=settle)
+                if "NO LOWER FARE" in rebook_txt.upper() and not FARE_PRESENT_RE.search(rebook_txt):
+                    rebook_txt = term.cmd("WP", settle=settle)
+                term._last_wpncb = rebook_txt
+                res2 = c.parse_wpncb(rebook_txt, airline, org, dst, out_no, ret_no, d1, d2, pax=pax, fare_only=fare_only)
+                return _upgrade_for_baggage(
+                    term, route, dep, ret, rebook_txt, res2 if isinstance(res2, int) else res, settle,
+                    avail_rows=avail_rows, prechecked_bag=bag,
+                )
+            return _upgrade_for_baggage(term, route, dep, ret, text, res, settle, avail_rows=avail_rows)
     else:
         head = next((ln.strip() for ln in text.splitlines() if ln.strip()), "응답 없음")[:80]
         term._last_reason = f"운임계산 불가: {head}" if res == c.ERR else f"운임 마감: {head}"
     return res
 
 
-def _query_long_sell(term: Terminal, route: dict, days: int, dep: date, settle: float) -> int | str:
-    """가용조회 2회를 생략하고 I -> 0출국NN§0귀국NN -> WPNCB 3단계로 고속 조회한다."""
+def _query_long_sell(
+    term: Terminal, route: dict, days: int, dep: date, settle: float, *, include_baggage: bool = False
+) -> int | str:
+    """가용조회 2회를 생략하고 (첫날 I -> 0§0 / 2일차+ XI§0§0) -> WPNC(B) 2~3단계로 고속 조회한다."""
     airline, org, dst = route["airline"], route["origin"], route["destination"]
     out_no, ret_no = c.flight_no(route["depFlight"], airline), c.flight_no(route["retFlight"], airline)
     pax, req_cls, fare_only = c.route_pax(route), c.route_class(route), c.route_fare_only(route)
     cls = req_cls or "Y"
-    d1, d2 = c.ddmmm(dep), c.ddmmm(dep + timedelta(days))
-    if "IGD" not in term.cmd("I", settle=settle):
-        return c.ERR
-    ch = term.cmd(
-        f"0{airline}{out_no}{cls}{d1}{org}{dst}NN{pax}§0{airline}{ret_no}{cls}{d2}{dst}{org}NN{pax}",
-        settle=settle,
-    )
+    ret = dep + timedelta(days)
+    d1, d2 = c.ddmmm(dep), c.ddmmm(ret)
+    sell_pair = f"0{airline}{out_no}{cls}{d1}{org}{dst}NN{pax}§0{airline}{ret_no}{cls}{d2}{dst}{org}NN{pax}"
+    if getattr(term, "_has_itin", False):
+        ch = term.cmd(f"XI§{sell_pair}", settle=settle)
+        if "NO ITIN" in ch.upper():
+            term._has_itin = False
+            ch = term.cmd(sell_pair, settle=settle)
+    else:
+        if "IGD" not in term.cmd("I", settle=settle):
+            return c.ERR
+        term._has_itin = False
+        ch = term.cmd(sell_pair, settle=settle)
     if not ch.strip() or LONG_SELL_FAIL_RE.search(ch):
         return c.ERR
-    res = _price_itinerary(term, airline, org, dst, out_no, ret_no, d1, d2, pax, fare_only, settle)
+    term._has_itin = True
+    res = _price_itinerary(
+        term, airline, org, dst, out_no, ret_no, d1, d2, pax, fare_only, settle,
+        include_baggage=include_baggage, route=route, dep=dep, ret=ret,
+    )
+    if include_baggage and res == c.SOLD and getattr(term, "_last_reason", "") == "위탁수하물 포함 좌석 마감":
+        return c.SOLD
     # 정상 운임(int)일 때만 확정하고 마감/오류는 가용조회 폴백으로 정확히 재확인한다.
     return res if isinstance(res, int) else c.ERR
 
 
-def _query_via_avail(term: Terminal, route: dict, days: int, dep: date, settle: float) -> int | str:
+def _query_via_avail(
+    term: Terminal, route: dict, days: int, dep: date, settle: float, *, include_baggage: bool = False
+) -> int | str:
     airline, org, dst = route["airline"], route["origin"], route["destination"]
     out_no, ret_no = c.flight_no(route["depFlight"], airline), c.flight_no(route["retFlight"], airline)
     pax, req_cls, fare_only = c.route_pax(route), c.route_class(route), c.route_fare_only(route)
@@ -352,11 +572,17 @@ def _query_via_avail(term: Terminal, route: dict, days: int, dep: date, settle: 
     if "IGD" not in term.cmd("I", settle=settle):
         term._last_reason = "여정 초기화(I) 응답 없음"
         return c.ERR
+    term._has_itin = False
+    avail_rows: list[dict | None] = []
     for leg, d, frm, to, no in (("출국편", dep, org, dst, out_no), ("귀국편", ret, dst, org, ret_no)):
         row = find_flight(term, f"1{c.ddmmm(d)}{frm}{to}¥{airline}", airline, no, c.ddmmm(d), settle)
         if row is None:
-            term._last_reason = f"{leg} 미운항/가용없음: {c.ddmmm(d)} {airline}{no}"
+            if getattr(term, "_avail_valid", False):
+                term._last_reason = f"{leg} 미운항: {c.ddmmm(d)} {airline}{no}"
+                return c.SOLD
+            term._last_reason = f"{leg} 가용응답 오류: {c.ddmmm(d)} {airline}{no}"
             return c.ERR
+        avail_rows.append(row)
         cls = (req_cls if row["classes"].get(req_cls, 0) >= pax else None) if req_cls else c.open_class(row["classes"], pax=pax)
         if cls is None:  # 요청 클래스(또는 이코노미) 잔여석 부족이면 세그를 잡지 않고 바로 마감
             if req_cls:
@@ -372,31 +598,55 @@ def _query_via_avail(term: Terminal, route: dict, days: int, dep: date, settle: 
             head = next((ln.strip() for ln in sell_out.splitlines() if ln.strip()), "응답 없음")[:70]
             term._last_reason = f"{leg} 임시판매 거절 ({c.ddmmm(d)} {airline}{no} {cls} {pax}석: {head})"
             return c.SOLD if state == "sold" else c.ERR
-    return _price_itinerary(term, airline, org, dst, out_no, ret_no, c.ddmmm(dep), c.ddmmm(ret), pax, fare_only, settle)
+        term._has_itin = True
+    return _price_itinerary(
+        term, airline, org, dst, out_no, ret_no, c.ddmmm(dep), c.ddmmm(ret), pax, fare_only, settle,
+        include_baggage=include_baggage, route=route, dep=dep, ret=ret, avail_rows=avail_rows,
+    )
 
 
 def query_once(term: Terminal, route: dict, days: int, dep: date, settle: float,
-               use_long_sell: bool | None = None) -> int | str:
+               use_long_sell: bool | None = None, *, include_baggage: bool = False) -> int | str:
     try_ls = getattr(term, "long_sell", True) if use_long_sell is None else use_long_sell
-    if try_ls:
-        fast = _query_long_sell(term, route, days, dep, settle)
+    skip_left = getattr(term, "_ls_skip_left", 0)
+    did_ls = False
+    if try_ls and skip_left <= 0:
+        did_ls = True
+        fast = _query_long_sell(term, route, days, dep, settle, include_baggage=include_baggage)
         if isinstance(fast, int):
             term._ls_fallbacks = 0
+            term._ls_sold_streak = 0
+            term._ls_skip_left = 0
             return fast
-    res = _query_via_avail(term, route, days, dep, settle)
-    if try_ls and isinstance(res, int):
-        # Long Sell은 거절됐는데 가용조회 Short Sell은 성공한 경우가 연속 2회면 해당 작업 동안 Long Sell을 끈다.
-        fallbacks = getattr(term, "_ls_fallbacks", 0) + 1
-        term._ls_fallbacks = fallbacks
-        if fallbacks >= 2:
-            term.long_sell = False
+        if include_baggage and fast == c.SOLD:
+            return c.SOLD
+    elif try_ls and skip_left > 0:
+        term._ls_skip_left = skip_left - 1
+    res = _query_via_avail(term, route, days, dep, settle, include_baggage=include_baggage)
+    if isinstance(res, int):
+        term._ls_sold_streak = 0
+        term._ls_skip_left = 0
+        if did_ls:
+            # Long Sell은 거절됐는데 가용조회 Short Sell은 성공한 경우가 연속 2회면 해당 작업 동안 Long Sell을 끈다.
+            fallbacks = getattr(term, "_ls_fallbacks", 0) + 1
+            term._ls_fallbacks = fallbacks
+            if fallbacks >= 2:
+                term.long_sell = False
+    elif res == c.SOLD and did_ls:
+        # 연속 3일 마감/미운항이면 다음 10일은 Long Sell을 생략하고 바로 가용조회로 확인한다(좌석 열리면 즉시 재개).
+        streak = getattr(term, "_ls_sold_streak", 0) + 1
+        if streak >= 3:
+            term._ls_skip_left = 10
+            term._ls_sold_streak = 0
+        else:
+            term._ls_sold_streak = streak
     return res
 
 
-def query_date(term: Terminal, route: dict, days: int, dep: date) -> int | str:
+def query_date(term: Terminal, route: dict, days: int, dep: date, *, include_baggage: bool = False) -> int | str:
     for settle in (0.25, 0.8):  # 실패하면 더 천천히 한 번 더
         try:
-            result = query_once(term, route, days, dep, settle)
+            result = query_once(term, route, days, dep, settle, include_baggage=include_baggage)
         except SessionExpired:
             raise
         except TimeoutError:
@@ -404,6 +654,7 @@ def query_date(term: Terminal, route: dict, days: int, dep: date) -> int | str:
             try:
                 if "IGD" not in term.ui_cmd("I", timeout=15.0).upper():
                     raise SessionExpired("Sabre 무응답 후 세션 확인(I -> IGD) 실패")
+                term._has_itin = False
             except SessionExpired:
                 raise
             except Exception as exc:
@@ -438,11 +689,21 @@ def _connect_or_relogin(cfg: dict | None, log, stop: threading.Event, background
     return term
 
 
+def wait_for_resume(stop: threading.Event, pause: threading.Event | None = None) -> bool:
+    """현재 조회가 끝난 경계에서 대기하며, 정지 요청은 일시정지보다 우선한다."""
+    while pause is not None and pause.is_set() and not stop.is_set():
+        stop.wait(0.1)
+    return stop.is_set()
+
+
 def run_job(route: dict, days: int, start: date, end: date, today: date, log, stop: threading.Event,
-            background: bool = True, cfg: dict | None = None, out_path: Path | None = None) -> Path | None:
+            background: bool = True, cfg: dict | None = None, out_path: Path | None = None,
+            include_baggage: bool = False, pause: threading.Event | None = None) -> Path | None:
     path = out_path if out_path is not None else c.output_path(route, days, today, root=(cfg or {}).get("outputRoot"))
     basis = c.basis_text(route, days)
     term = _connect_or_relogin(cfg, log, stop, background, force_relogin=False)
+    term._price_cmd = "WPNC"
+    term._has_itin = False
     results: dict = {}
     dates = [start + timedelta(n) for n in range((end - start).days + 1)]
 
@@ -450,6 +711,8 @@ def run_job(route: dict, days: int, start: date, end: date, today: date, log, st
         nonlocal term
         for attempt in range(2):
             try:
+                if include_baggage:
+                    return query_date(term, route, days, dep, include_baggage=True)
                 return query_date(term, route, days, dep)
             except SessionExpired as exc:
                 c.save_workbook(path, basis, results)
@@ -458,11 +721,13 @@ def run_job(route: dict, days: int, start: date, end: date, today: date, log, st
                 log(f"{dep} 조회 중 세션 만료({exc}) -> 현재까지 {len(results)}일 저장 후 자동 재로그인")
                 term.close()
                 term = _connect_or_relogin(cfg, log, stop, background, force_relogin=True)
+                term._price_cmd = "WPNC"
+                term._has_itin = False
         return c.ERR
 
     try:
         for idx, dep in enumerate(dates, 1):
-            if stop.is_set():
+            if wait_for_resume(stop, pause):
                 break
             results[dep] = query_with_relogin(dep)
             log(f"[{idx}/{len(dates)}] {dep} {results[dep]}", (idx, len(dates)))
@@ -476,14 +741,10 @@ def run_job(route: dict, days: int, start: date, end: date, today: date, log, st
         if errors:
             log(f"조회불가 {len(errors)}일 1회 재조회")
             for dep in errors:
-                if stop.is_set():
+                if wait_for_resume(stop, pause):
                     break
                 results[dep] = query_with_relogin(dep)
             c.save_workbook(path, basis, results)
-        try:
-            term.cmd("I")
-        except Exception:
-            pass
         if stop.is_set():
             return None
         c.verify_workbook(path, basis, start, end)
@@ -492,13 +753,19 @@ def run_job(route: dict, days: int, start: date, end: date, today: date, log, st
         c.save_workbook(path, basis, results)
         raise
     finally:
+        try:
+            term.cmd("I")
+        except Exception:
+            pass
         term.close()
 
 
-def _query_roundtrip_detail(term: Terminal, route: dict, dep: date, ret_dep: date) -> tuple[int | str, dict | None]:
+def _query_roundtrip_detail(
+    term: Terminal, route: dict, dep: date, ret_dep: date, *, include_baggage: bool = False
+) -> tuple[int | str, dict | None]:
     days = (ret_dep - dep).days
     term._last_wpncb = ""
-    fare = query_date(term, route, days, dep)
+    fare = query_date(term, route, days, dep, include_baggage=True) if include_baggage else query_date(term, route, days, dep)
     if not isinstance(fare, int):
         return fare, None
     raw_wp = getattr(term, "_last_wpncb", "")
@@ -511,12 +778,14 @@ def _query_roundtrip_detail(term: Terminal, route: dict, dep: date, ret_dep: dat
     return fare, detail
 
 
-def query_by_korea_dates(term: Terminal, route: dict, dep: date, arr: date) -> tuple[int | str, dict | None]:
+def query_by_korea_dates(
+    term: Terminal, route: dict, dep: date, arr: date, *, include_baggage: bool = False
+) -> tuple[int | str, dict | None]:
     """한국출발일(dep)·한국도착일(arr) 기준으로 조회하며, 야간 귀국편(+1 익일 도착)은 자동으로 arr-1 출발로 보정한다."""
-    fare, detail = _query_roundtrip_detail(term, route, dep, arr)
+    fare, detail = _query_roundtrip_detail(term, route, dep, arr, include_baggage=include_baggage)
     if isinstance(fare, int) and detail and len(detail.get("segments") or []) >= 2:
         if c.seg_arrival_offset(detail["segments"][1]) == 1 and arr > dep:
-            return _query_roundtrip_detail(term, route, dep, arr - timedelta(1))
+            return _query_roundtrip_detail(term, route, dep, arr - timedelta(1), include_baggage=include_baggage)
         return fare, detail
     # arr 당일 귀국편이 비운항/마감인 경우, arr-1 출발 야간편(+1일 도착=arr)이 있는지 확인 후 재조회한다.
     first_reason = getattr(term, "_last_reason", "")
@@ -526,26 +795,27 @@ def query_by_korea_dates(term: Terminal, route: dict, dep: date, arr: date) -> t
         ret_no = c.flight_no(route["retFlight"], airline)
         row = find_flight(term, f"1{c.ddmmm(prev_ret)}{dst}{org}¥{airline}", airline, ret_no, c.ddmmm(prev_ret), 0.25)
         if row and row.get("nextDay"):
-            return _query_roundtrip_detail(term, route, dep, prev_ret)
+            return _query_roundtrip_detail(term, route, dep, prev_ret, include_baggage=include_baggage)
     term._last_reason = first_reason
     return fare, detail
 
 
 def run_single_date(planned: list[tuple[dict, int, date, date]], log, stop: threading.Event,
-                    background: bool = True, cfg: dict | None = None) -> list[dict]:
+                    background: bool = True, cfg: dict | None = None,
+                    include_baggage: bool = False, pause: threading.Event | None = None) -> list[dict]:
     """선택된 노선들의 한국출발일~한국도착일 왕복 운임과 세그·택스 상세를 수집한다(엑셀 저장 없음)."""
     term = _connect_or_relogin(cfg, log, stop, background, force_relogin=False)
     records: list[dict] = []
     total = max(1, len(planned))
     try:
         for idx, (route, days, dep, arr) in enumerate(planned, 1):
-            if stop.is_set():
+            if wait_for_resume(stop, pause):
                 break
             fare: int | str = c.ERR
             detail: dict | None = None
             for attempt in range(2):
                 try:
-                    fare, detail = query_by_korea_dates(term, route, dep, arr)
+                    fare, detail = query_by_korea_dates(term, route, dep, arr, include_baggage=include_baggage)
                     break
                 except SessionExpired as exc:
                     if not cfg or stop.is_set() or attempt >= 1:
@@ -556,12 +826,12 @@ def run_single_date(planned: list[tuple[dict, int, date, date]], log, stop: thre
             reason = "" if isinstance(fare, int) else getattr(term, "_last_reason", "")
             records.append({"route": route, "days": days, "dep": dep, "arr": arr, "fare": fare, "detail": detail, "reason": reason})
             log(f"[{idx}/{total}] {route['depFlight']} {dep}~{arr} {fare}" + (f" ({reason})" if reason else ""), (idx, total))
+        return records
+    finally:
         try:
             term.cmd("I")
         except Exception:
             pass
-        return records
-    finally:
         term.close()
 
 
@@ -910,14 +1180,28 @@ def launch_and_login(cfg: dict, log, stop: threading.Event, force_relogin: bool 
                 if all(cfg.get(k) for k in ("agentId", "password", "pcc")):
                     values = json.dumps([cfg["agentId"], cfg["password"], cfg["pcc"]])
                     page.eval("(()=>{const v=" + values + ";['userId','password','group'].forEach((n,i)=>{"
-                              "const e=document.querySelector('input[name=\"'+n+'\"]');e.value=v[i];"
+                              "const e=document.querySelector('input[name=\"'+n+'\"]');if(!e)return;e.value=v[i];"
                               "e.dispatchEvent(new Event('input',{bubbles:true}))});"
-                              "document.querySelector('button[name=\"login\"]').click()})()")
+                              "const btn=document.querySelector('button[name=\"login\"],button[type=\"submit\"],input[type=\"submit\"]');"
+                              "if(btn)btn.click()})()")
                     filled = True
                     log("로그인 정보를 입력했습니다.")
                 else:
                     filled = True
                     log("설정 파일에 로그인 정보가 없어 브라우저에서 직접 로그인해 주세요.")
+            elif not filled and page.eval("!!document.querySelector('input[name=\"group\"]')"):
+                pcc_val = str(cfg.get("pcc") or "").strip()
+                if pcc_val:
+                    page.eval("(()=>{const p=" + json.dumps(pcc_val) + ";"
+                              "const e=document.querySelector('input[name=\"group\"]');if(!e)return;"
+                              "e.value=p;e.dispatchEvent(new Event('input',{bubbles:true}));"
+                              "const btn=document.querySelector('button[name=\"login\"],button[type=\"submit\"],input[type=\"submit\"]');"
+                              "if(btn)btn.click()})()")
+                    filled = True
+                    log("PCC 정보를 입력했습니다.")
+                else:
+                    filled = True
+                    log("설정 파일에 PCC 정보가 없어 브라우저에서 직접 입력해 주세요.")
             elif last_push_at is None and page.eval(PUSH_JS):
                 last_push_at = time.monotonic()
                 log("Okta 푸시를 보냈습니다. 휴대폰에서 승인하세요.")
@@ -941,4 +1225,44 @@ def launch_and_login(cfg: dict, log, stop: threading.Event, force_relogin: bool 
             page.close()
     log("로그인 대기 시간이 지났거나 사용자가 중단했습니다.")
     return False
+
+
+def login_with_otp_retry(
+    cfg: dict,
+    log,
+    stop: threading.Event,
+    stage1_interval: float = 300.0,
+    stage1_resends: int = 5,
+    stage2_interval: float = 600.0,
+    stage2_attempts: int = 3,
+    sleep_fn=time.sleep,
+) -> tuple[bool, int, str]:
+    """1단계(5분×5회 재전송) 실패 시 2단계(10분 간격 3회)로 모바일 OTP 승인을 재시도한다."""
+    auth_failed = False
+
+    def wrapped_log(msg: str, prog=None) -> None:
+        nonlocal auth_failed
+        if "아이디/비밀번호 오류" in str(msg):
+            auth_failed = True
+        log(msg, prog)
+
+    attempts = 1
+    log("[로그인 1단계] 5분 간격 최대 5회 Okta 푸시 대기 시작")
+    if launch_and_login(cfg, wrapped_log, stop, push_resend_interval=stage1_interval, max_push_resends=stage1_resends):
+        return True, attempts, ""
+    if auth_failed:
+        return False, attempts, "아이디/비밀번호 오류로 로그인 중단"
+    for idx in range(1, stage2_attempts + 1):
+        if stop.is_set():
+            return False, attempts, "중단됨"
+        log(f"[로그인 2단계 {idx}/{stage2_attempts}] {int(stage2_interval // 60)}분 대기 후 재시도")
+        sleep_fn(stage2_interval)
+        if stop.is_set():
+            return False, attempts, "중단됨"
+        attempts += 1
+        if launch_and_login(cfg, wrapped_log, stop, force_relogin=True, push_resend_interval=90.0, max_push_resends=0):
+            return True, attempts, ""
+        if auth_failed:
+            return False, attempts, "아이디/비밀번호 오류로 로그인 중단"
+    return False, attempts, "모바일 OTP 미승인으로 로그인 실패"
 

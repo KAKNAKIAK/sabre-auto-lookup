@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import ctypes
 import json
 import os
 import re
@@ -232,6 +233,61 @@ def open_class(classes: dict, pax: int = 1) -> str | None:
     if economy.get("Y", 0) >= pax:
         return "Y"
     return next((k for k, v in economy.items() if v >= pax), None)
+
+
+def _bag_included(token: str) -> bool:
+    tok = str(token or "").strip().upper()
+    if not tok or tok == "NIL":
+        return False
+    m = re.fullmatch(r"(\d+)(?:KG|K|PC|P)", tok)
+    return bool(m and int(m.group(1)) > 0)
+
+
+def parse_baggage_status(text: str) -> list[bool] | None:
+    """WP*BAG 또는 호스트 WP/WPNCB의 BG 열에서 출·귀국 2구간 위탁수하물 포함 여부를 반환한다."""
+    up = text.upper()
+    bag_lines = re.findall(r"BAG\s+ALLOWANCE\s*-[A-Z]{6}-(NIL|\d{1,2}(?:KG|K|PC|P))/", up)
+    if len(bag_lines) >= 2:
+        return [_bag_included(tok) for tok in bag_lines[:2]]
+    bg_rows = re.findall(
+        r"^\s*[A-Z]{3}\s+[A-Z0-9]{2}\s+[A-Z]\s+\d{2}[A-Z]{3}\s+\S+.*?\b(NIL|\d{1,2}(?:KG|K|PC|P))\s*$",
+        up,
+        re.M,
+    )
+    if len(bg_rows) >= 2:
+        return [_bag_included(tok) for tok in bg_rows[:2]]
+    return None
+
+
+def parse_booked_classes(text: str, airline: str = "") -> tuple[str | None, str | None]:
+    """WPNCB/WP/*I 출력에서 출국(1번)·귀국(2번) 세그의 현재 부킹 클래스를 추출한다."""
+    up = text.upper()
+    al_pat = re.escape(airline.upper()) if airline else r"[A-Z0-9]{2}"
+    segs: dict[int, str] = {}
+    for m in re.finditer(rf"^\s*([12])\s+{al_pat}\s*\d+([A-Z])\s+\d{{2}}[A-Z]{{3}}\b", up, re.M):
+        segs[int(m.group(1))] = m.group(2)
+    if 1 in segs and 2 in segs:
+        return segs[1], segs[2]
+    bg_cls = re.findall(
+        rf"^\s*[A-Z]{{3}}\s+{al_pat}\s+([A-Z])\s+\d{{2}}[A-Z]{{3}}\s+\S+.*?\b(?:NIL|\d{{1,2}}(?:KG|K|PC|P))\s*$",
+        up,
+        re.M,
+    )
+    if len(bg_cls) >= 2:
+        return bg_cls[0], bg_cls[1]
+    return segs.get(1), segs.get(2)
+
+
+def higher_economy_classes(classes: dict[str, int], current_cls: str, pax: int = 1) -> list[str]:
+    """가용 화면의 이코노미 클래스 순서에서 current_cls보다 상위(왼쪽)이면서 pax석 이상 남은 클래스를 낮은 순으로 반환한다."""
+    keys = list(classes.keys())
+    econ_keys = keys[keys.index("Y"):] if "Y" in classes else [k for k in keys if k not in PREMIUM]
+    cur = str(current_cls or "").strip().upper()
+    if cur in econ_keys:
+        above = econ_keys[:econ_keys.index(cur)]
+        # Sabre 가용은 높은 클래스(Y) -> 낮은 클래스 순이므로, 뒤집으면 바로 한 단계 위 클래스부터 탐색한다.
+        return [k for k in reversed(above) if classes.get(k, 0) >= pax]
+    return [k for k in reversed(econ_keys) if classes.get(k, 0) >= pax]
 
 
 def sell_state(text: str, airline: str = "", number: int = 0, day: str = "", pax: int = 1) -> str:
@@ -642,6 +698,33 @@ def restore_route_backup(backup_path: Path, routes_path: Path, backup_dir: Path,
     return routes
 
 
+def undo_latest_route_backup(routes_path: Path, backup_dir: Path) -> dict:
+    """가장 최근 직전 백업으로 노선 목록을 1단계 되돌리고 사용한 스냅샷을 정리한다."""
+    cur_routes = load_routes(routes_path)
+    chosen: Path | None = None
+    chosen_routes: list[dict] | None = None
+    for bp in _backup_files(backup_dir):
+        try:
+            data = json.loads(bp.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        routes = data.get("routes") if isinstance(data, dict) else None
+        if not isinstance(routes, list):
+            continue
+        if routes == cur_routes:
+            bp.unlink(missing_ok=True)
+            continue
+        chosen = bp
+        chosen_routes = routes
+        break
+    if chosen is None or chosen_routes is None:
+        raise ValueError("되돌릴 이전 노선 백업이 없습니다.")
+    payload = json.dumps({"schema": "sabre-routes-v1", "routes": chosen_routes}, ensure_ascii=False, indent=2).encode("utf-8")
+    _atomic_write_bytes(routes_path, payload)
+    chosen.unlink(missing_ok=True)
+    return {"restoredFrom": chosen.name, "routes": chosen_routes}
+
+
 def save_routes(
     path: Path,
     routes: list[dict],
@@ -855,4 +938,151 @@ def group_routes(routes: list[dict]) -> dict[str, list[dict]]:
             continue
         grouped.setdefault(route_group(r), []).append(r)
     return grouped
+
+
+class ExecutionLock:
+    """GUI·CLI·예약 실행이 공유하는 OS 커널 배타 잠금(강제 종료 시 OS가 자동 해제)."""
+
+    def __init__(self, lock_path: Path, owner_path: Path, fp, pid: int, source: str):
+        self.lock_path = lock_path
+        self.owner_path = owner_path
+        self._fp = fp
+        self.pid = pid
+        self.source = source
+        self._released = False
+
+    def release(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        try:
+            if self.owner_path.exists():
+                try:
+                    data = json.loads(self.owner_path.read_text(encoding="utf-8"))
+                    if int(data.get("pid") or 0) == self.pid:
+                        self.owner_path.unlink(missing_ok=True)
+                except (OSError, ValueError, json.JSONDecodeError):
+                    pass
+        finally:
+            try:
+                if self._fp is not None:
+                    self._fp.seek(0)
+                    if os.name == "nt":
+                        import msvcrt
+
+                        msvcrt.locking(self._fp.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(self._fp.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                if self._fp is not None:
+                    self._fp.close()
+            except OSError:
+                pass
+            self._fp = None
+
+    def __enter__(self) -> "ExecutionLock":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.release()
+
+
+def read_execution_owner(logs_dir: Path) -> dict | None:
+    """현재 커널 잠금 소유자 메타데이터(PID·실행 주체·시작 시각)를 읽어 반환한다."""
+    owner_path = logs_dir / "execution_owner.json"
+    if not owner_path.exists():
+        return None
+    try:
+        data = json.loads(owner_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def try_acquire_execution_lock(logs_dir: Path, source: str, pid: int | None = None) -> ExecutionLock | None:
+    """OS 커널 배타 파일 잠금을 논블로킹으로 획득한다. 다른 프로세스가 점유 중이면 None을 반환한다."""
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = logs_dir / "execution.oslock"
+    owner_path = logs_dir / "execution_owner.json"
+    cur_pid = int(pid or os.getpid())
+    fp = lock_path.open("a+b")
+    try:
+        fp.seek(0, os.SEEK_END)
+        if fp.tell() == 0:
+            fp.write(b"\0")
+            fp.flush()
+        fp.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fp.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        try:
+            fp.close()
+        except OSError:
+            pass
+        return None
+
+    owner_payload = json.dumps(
+        {
+            "pid": cur_pid,
+            "source": str(source or "unknown"),
+            "startedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        },
+        ensure_ascii=False,
+        indent=2,
+    ).encode("utf-8")
+    try:
+        _atomic_write_bytes(owner_path, owner_payload)
+    except OSError:
+        pass
+    return ExecutionLock(lock_path, owner_path, fp, cur_pid, str(source or "unknown"))
+
+
+def pid_alive(pid: int) -> bool:
+    """주어진 PID 프로세스가 현재 살아 있는지 확인한다."""
+    if not pid or pid <= 0:
+        return False
+    if os.name == "nt":
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return code.value == STILL_ACTIVE
+            return False
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def summarize_workbook(path: Path) -> dict:
+    """결과 엑셀 파일의 조회 일수·운임·마감·오류 건수를 요약 반환한다."""
+    wb = load_workbook(path, read_only=True)
+    try:
+        vals = [row[1] for row in wb.active.iter_rows(min_row=2, values_only=True)]
+    finally:
+        wb.close()
+    return {
+        "file": str(path),
+        "totalDays": len(vals),
+        "fares": sum(isinstance(v, int) for v in vals),
+        "soldOut": sum(v == SOLD for v in vals),
+        "errors": sum(v == ERR for v in vals),
+    }
 

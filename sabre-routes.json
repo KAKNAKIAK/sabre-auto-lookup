@@ -2,7 +2,7 @@
   "schema": "sabre-routes-v1",
   "routes": [
     {
-      "routeGroup": "VN_ICN-SGN-KE",
+      "routeGroup": "VN-ICN-SGN-KE",
       "region": "호치민",
       "origin": "ICN",
       "destination": "SGN",
@@ -20,7 +20,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-PQC-VJ",
+      "routeGroup": "VN-ICN-PQC-VJ",
       "region": "푸꾸옥",
       "origin": "ICN",
       "destination": "PQC",
@@ -38,7 +38,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-PQC-LCC",
+      "routeGroup": "VN-ICN-PQC-LCC",
       "region": "푸꾸옥",
       "origin": "ICN",
       "destination": "PQC",
@@ -56,7 +56,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-PQC-LCC",
+      "routeGroup": "VN-ICN-PQC-LCC",
       "region": "푸꾸옥",
       "origin": "ICN",
       "destination": "PQC",
@@ -74,7 +74,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-PQC-LCC",
+      "routeGroup": "VN-ICN-PQC-LCC",
       "region": "푸꾸옥",
       "origin": "ICN",
       "destination": "PQC",
@@ -92,7 +92,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-PQC-LCC",
+      "routeGroup": "VN-ICN-PQC-LCC",
       "region": "푸꾸옥",
       "origin": "ICN",
       "destination": "PQC",
@@ -110,7 +110,43 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-PQC-9G",
+      "routeGroup": "VN-ICN-PQC-KE-AM",
+      "region": "푸꾸옥",
+      "origin": "ICN",
+      "destination": "PQC",
+      "airline": "KE",
+      "depFlight": "KE485",
+      "retFlight": "KE486",
+      "startDate": "2027-03-25",
+      "endDate": "2027-10-27",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "VN-ICN-PQC-KE",
+      "region": "푸꾸옥",
+      "origin": "ICN",
+      "destination": "PQC",
+      "airline": "KE",
+      "depFlight": "KE485",
+      "retFlight": "KE486",
+      "startDate": "2026-11-26",
+      "endDate": "2027-03-24",
+      "days": [
+        3
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "VN-ICN-PQC-9G",
       "region": "푸꾸옥",
       "origin": "ICN",
       "destination": "PQC",
@@ -128,7 +164,43 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-HAN-VN",
+      "routeGroup": "VN-ICN-PQC-9G",
+      "region": "푸꾸옥",
+      "origin": "ICN",
+      "destination": "PQC",
+      "airline": "9G",
+      "depFlight": "9G451",
+      "retFlight": "9G450",
+      "startDate": "2026-11-26",
+      "endDate": "2027-03-23",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "VN-ICN-PQC-9G",
+      "region": "푸꾸옥",
+      "origin": "ICN",
+      "destination": "PQC",
+      "airline": "9G",
+      "depFlight": "9G457",
+      "retFlight": "9G456",
+      "startDate": "2027-01-02",
+      "endDate": "2027-03-24",
+      "days": [
+        3
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "VN-ICN-HAN-VN",
       "region": "하노이",
       "origin": "ICN",
       "destination": "HAN",
@@ -146,7 +218,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-HAN-KE",
+      "routeGroup": "VN-ICN-HAN-KE",
       "region": "하노이",
       "origin": "ICN",
       "destination": "HAN",
@@ -164,7 +236,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-DAD_VN",
+      "routeGroup": "VN-ICN-DAD-VN",
       "region": "다낭",
       "origin": "ICN",
       "destination": "DAD",
@@ -182,7 +254,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-DAD_LCC",
+      "routeGroup": "VN-ICN-DAD-LCC",
       "region": "다낭",
       "origin": "ICN",
       "destination": "DAD",
@@ -190,7 +262,7 @@
       "depFlight": "7C2217",
       "retFlight": "7C2218",
       "startDate": "",
-      "endDate": "2027-03-23",
+      "endDate": "2027-03-01",
       "days": [
         4
       ],
@@ -200,7 +272,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-DAD_LCC",
+      "routeGroup": "VN-ICN-DAD-LCC",
       "region": "다낭",
       "origin": "ICN",
       "destination": "DAD",
@@ -218,7 +290,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-DAD_LCC",
+      "routeGroup": "VN-ICN-DAD-LCC",
       "region": "다낭",
       "origin": "ICN",
       "destination": "DAD",
@@ -236,7 +308,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-DAD_LCC",
+      "routeGroup": "VN-ICN-DAD-LCC",
       "region": "다낭",
       "origin": "ICN",
       "destination": "DAD",
@@ -254,7 +326,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-DAD_LCC",
+      "routeGroup": "VN-ICN-DAD-LCC",
       "region": "다낭",
       "origin": "ICN",
       "destination": "DAD",
@@ -272,7 +344,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-DAD_LCC",
+      "routeGroup": "VN-ICN-DAD-LCC",
       "region": "다낭",
       "origin": "ICN",
       "destination": "DAD",
@@ -290,7 +362,43 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-DAD-KE",
+      "routeGroup": "VN-ICN-DAD-LCC",
+      "region": "다낭",
+      "origin": "ICN",
+      "destination": "DAD",
+      "airline": "RS",
+      "depFlight": "RS095",
+      "retFlight": "RS096",
+      "startDate": "2026-11-26",
+      "endDate": "2027-03-24",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "VN-ICN-DAD-LCC",
+      "region": "다낭",
+      "origin": "ICN",
+      "destination": "DAD",
+      "airline": "WE",
+      "depFlight": "WE201",
+      "retFlight": "WE202",
+      "startDate": "",
+      "endDate": "2027-03-24",
+      "days": [
+        3
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "VN-ICN-DAD-KE",
       "region": "다낭",
       "origin": "ICN",
       "destination": "DAD",
@@ -308,15 +416,69 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-CXR-LCC",
+      "routeGroup": "VN-ICN-DAD-9G",
+      "region": "다낭",
+      "origin": "ICN",
+      "destination": "DAD",
+      "airline": "9G",
+      "depFlight": "9G421",
+      "retFlight": "9G420",
+      "startDate": "2027-01-16",
+      "endDate": "2027-03-24",
+      "days": [
+        3
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "VN-ICN-DAD-7C-AM",
+      "region": "다낭",
+      "origin": "ICN",
+      "destination": "DAD",
+      "airline": "7C",
+      "depFlight": "7C2211",
+      "retFlight": "7C2212",
+      "startDate": "2026-11-26",
+      "endDate": "2027-03-24",
+      "days": [
+        3
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "VN-ICN-CXR-VN",
+      "region": "나트랑",
+      "origin": "ICN",
+      "destination": "CXR",
+      "airline": "VN",
+      "depFlight": "VN441",
+      "retFlight": "VN440",
+      "startDate": "2026-11-26",
+      "endDate": "2027-10-26",
+      "days": [
+        3
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "VN-ICN-CXR-LCC",
       "region": "나트랑",
       "origin": "ICN",
       "destination": "CXR",
       "airline": "LJ",
-      "depFlight": "LJ087",
-      "retFlight": "LJ088",
-      "startDate": "",
-      "endDate": "2027-03-24",
+      "depFlight": "LJ127",
+      "retFlight": "LJ128",
+      "startDate": "2026-11-26",
+      "endDate": "2027-03-23",
       "days": [
         4
       ],
@@ -326,7 +488,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-CXR-LCC",
+      "routeGroup": "VN-ICN-CXR-LCC",
       "region": "나트랑",
       "origin": "ICN",
       "destination": "CXR",
@@ -344,7 +506,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-CXR-LCC",
+      "routeGroup": "VN-ICN-CXR-LCC",
       "region": "나트랑",
       "origin": "ICN",
       "destination": "CXR",
@@ -362,7 +524,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-CXR-LCC",
+      "routeGroup": "VN-ICN-CXR-LCC",
       "region": "나트랑",
       "origin": "ICN",
       "destination": "CXR",
@@ -380,7 +542,97 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-CXR-KE",
+      "routeGroup": "VN-ICN-CXR-LCC",
+      "region": "나트랑",
+      "origin": "ICN",
+      "destination": "CXR",
+      "airline": "WE",
+      "depFlight": "WE205",
+      "retFlight": "WE206",
+      "startDate": "",
+      "endDate": "2027-03-24",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "VN-ICN-CXR-LCC",
+      "region": "나트랑",
+      "origin": "ICN",
+      "destination": "CXR",
+      "airline": "7C",
+      "depFlight": "7C2303",
+      "retFlight": "7C2304",
+      "startDate": "2026-11-26",
+      "endDate": "2027-03-24",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "VN-ICN-CXR-LCC",
+      "region": "나트랑",
+      "origin": "ICN",
+      "destination": "CXR",
+      "airline": "BX",
+      "depFlight": "BX103",
+      "retFlight": "BX104",
+      "startDate": "2026-11-26",
+      "endDate": "2027-03-24",
+      "days": [
+        3
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "VN-ICN-CXR-LCC",
+      "region": "나트랑",
+      "origin": "ICN",
+      "destination": "CXR",
+      "airline": "RS",
+      "depFlight": "RS115",
+      "retFlight": "RS116",
+      "startDate": "2026-11-26",
+      "endDate": "2027-03-24",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "VN-ICN-CXR-LCC",
+      "region": "나트랑",
+      "origin": "ICN",
+      "destination": "CXR",
+      "airline": "ZE",
+      "depFlight": "ZE563",
+      "retFlight": "ZE564",
+      "startDate": "2026-12-18",
+      "endDate": "2027-02-26",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "VN-ICN-CXR-KE",
       "region": "나트랑",
       "origin": "ICN",
       "destination": "CXR",
@@ -398,7 +650,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "VN_ICN-CXR-KE",
+      "routeGroup": "VN-ICN-CXR-KE",
       "region": "나트랑",
       "origin": "ICN",
       "destination": "CXR",
@@ -416,7 +668,440 @@
       "enabled": true
     },
     {
-      "routeGroup": "US_ICN-GUM-KE",
+      "routeGroup": "US-ICN-SPN-7C",
+      "region": "SPN",
+      "origin": "ICN",
+      "destination": "SPN",
+      "airline": "7C",
+      "depFlight": "7C3217",
+      "retFlight": "7C3218",
+      "startDate": "",
+      "endDate": "2027-03-22",
+      "days": [
+        4,
+        5
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-RS",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "RS",
+      "depFlight": "RS913",
+      "retFlight": "RS914",
+      "startDate": "2026-11-26",
+      "endDate": "2027-03-24",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-RS",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "RS",
+      "depFlight": "RS913",
+      "retFlight": "RS906",
+      "startDate": "2026-11-26",
+      "endDate": "2026-12-22",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-RS",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "RS",
+      "depFlight": "RS905",
+      "retFlight": "RS914",
+      "startDate": "2026-11-26",
+      "endDate": "2026-12-25",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-RS",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "RS",
+      "depFlight": "RS905",
+      "retFlight": "RS906",
+      "startDate": "2026-11-26",
+      "endDate": "2026-12-22",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ901",
+      "retFlight": "LJ902",
+      "startDate": "2026-11-26",
+      "endDate": "2027-03-23",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ901",
+      "retFlight": "LJ904",
+      "startDate": "2026-11-26",
+      "endDate": "2026-12-28",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ901",
+      "retFlight": "LJ904",
+      "startDate": "2027-02-27",
+      "endDate": "2027-03-23",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ901",
+      "retFlight": "LJ908",
+      "startDate": "2026-11-26",
+      "endDate": "2026-12-28",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ901",
+      "retFlight": "LJ5906",
+      "startDate": "2026-11-30",
+      "endDate": "2026-12-03",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ903",
+      "retFlight": "LJ902",
+      "startDate": "2026-11-26",
+      "endDate": "2026-12-31",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ903",
+      "retFlight": "LJ902",
+      "startDate": "2027-03-02",
+      "endDate": "2027-03-23",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ903",
+      "retFlight": "LJ904",
+      "startDate": "2026-11-26",
+      "endDate": "2026-12-28",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ903",
+      "retFlight": "LJ904",
+      "startDate": "2027-03-02",
+      "endDate": "2027-03-23",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ903",
+      "retFlight": "LJ908",
+      "startDate": "2026-11-26",
+      "endDate": "2026-12-28",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ903",
+      "retFlight": "LJ5906",
+      "startDate": "2026-11-30",
+      "endDate": "2026-12-03",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ907",
+      "retFlight": "LJ902",
+      "startDate": "2026-11-26",
+      "endDate": "2026-12-31",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ907",
+      "retFlight": "LJ904",
+      "startDate": "2026-11-26",
+      "endDate": "2026-12-28",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ907",
+      "retFlight": "LJ908",
+      "startDate": "2026-11-26",
+      "endDate": "2026-12-28",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ907",
+      "retFlight": "LJ5906",
+      "startDate": "2026-11-30",
+      "endDate": "2026-12-03",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ5905",
+      "retFlight": "LJ902",
+      "startDate": "2026-12-03",
+      "endDate": "2026-12-06",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ5905",
+      "retFlight": "LJ904",
+      "startDate": "2026-12-03",
+      "endDate": "2026-12-06",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ5905",
+      "retFlight": "LJ908",
+      "startDate": "2026-12-03",
+      "endDate": "2026-12-06",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-LJ",
+      "region": "괌",
+      "origin": "ICN",
+      "destination": "GUM",
+      "airline": "LJ",
+      "depFlight": "LJ5905",
+      "retFlight": "LJ5906",
+      "startDate": "2026-12-03",
+      "endDate": "2026-12-03",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "US-ICN-GUM-KE",
       "region": "괌",
       "origin": "ICN",
       "destination": "GUM",
@@ -434,7 +1119,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "TG_ICN-HKT-KE",
+      "routeGroup": "TG-ICN-HKT-KE",
       "region": "푸켓",
       "origin": "ICN",
       "destination": "HKT",
@@ -452,7 +1137,25 @@
       "enabled": true
     },
     {
-      "routeGroup": "TG_ICN-CNX-LCC",
+      "routeGroup": "TG-ICN-HKT-KE",
+      "region": "푸켓",
+      "origin": "ICN",
+      "destination": "HKT",
+      "airline": "KE",
+      "depFlight": "KE675",
+      "retFlight": "KE676",
+      "startDate": "2027-01-18",
+      "endDate": "2027-11-15",
+      "days": [
+        3
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "TG-ICN-CNX-LCC",
       "region": "치앙마이",
       "origin": "ICN",
       "destination": "CNX",
@@ -470,7 +1173,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "TG_ICN-CNX-LCC",
+      "routeGroup": "TG-ICN-CNX-LCC",
       "region": "치앙마이",
       "origin": "ICN",
       "destination": "CNX",
@@ -488,7 +1191,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "TG_ICN-CNX-LCC",
+      "routeGroup": "TG-ICN-CNX-LCC",
       "region": "치앙마이",
       "origin": "ICN",
       "destination": "CNX",
@@ -506,7 +1209,43 @@
       "enabled": true
     },
     {
-      "routeGroup": "TG_ICN-CNX-KE",
+      "routeGroup": "TG-ICN-CNX-LCC",
+      "region": "치앙마이",
+      "origin": "ICN",
+      "destination": "CNX",
+      "airline": "BX",
+      "depFlight": "BX9029",
+      "retFlight": "BX9030",
+      "startDate": "2026-11-26",
+      "endDate": "2027-02-25",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "TG-ICN-CNX-LCC",
+      "region": "치앙마이",
+      "origin": "ICN",
+      "destination": "CNX",
+      "airline": "TW",
+      "depFlight": "TW049",
+      "retFlight": "TW050",
+      "startDate": "2027-01-01",
+      "endDate": "2027-03-24",
+      "days": [
+        3
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "TG-ICN-CNX-KE",
       "region": "치앙마이",
       "origin": "ICN",
       "destination": "CNX",
@@ -524,7 +1263,79 @@
       "enabled": true
     },
     {
-      "routeGroup": "TG_ICN-BKK-LCC",
+      "routeGroup": "TG-ICN-BKK-TG",
+      "region": "BKK",
+      "origin": "ICN",
+      "destination": "BKK",
+      "airline": "TG",
+      "depFlight": "TG657",
+      "retFlight": "TG658",
+      "startDate": "2026-11-26",
+      "endDate": "2027-11-15",
+      "days": [
+        3
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "TG-ICN-BKK-TG",
+      "region": "BKK",
+      "origin": "ICN",
+      "destination": "BKK",
+      "airline": "TG",
+      "depFlight": "TG657",
+      "retFlight": "TG656",
+      "startDate": "2026-11-26",
+      "endDate": "2027-11-15",
+      "days": [
+        3
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "TG-ICN-BKK-TG",
+      "region": "BKK",
+      "origin": "ICN",
+      "destination": "BKK",
+      "airline": "TG",
+      "depFlight": "TG659",
+      "retFlight": "TG658",
+      "startDate": "2026-11-26",
+      "endDate": "2027-11-15",
+      "days": [
+        3
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "TG-ICN-BKK-TG",
+      "region": "BKK",
+      "origin": "ICN",
+      "destination": "BKK",
+      "airline": "TG",
+      "depFlight": "TG659",
+      "retFlight": "TG656",
+      "startDate": "2026-11-26",
+      "endDate": "2027-11-15",
+      "days": [
+        3
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "TG-ICN-BKK-LCC",
       "region": "BKK",
       "origin": "ICN",
       "destination": "BKK",
@@ -542,7 +1353,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "TG_ICN-BKK-LCC",
+      "routeGroup": "TG-ICN-BKK-LCC",
       "region": "BKK",
       "origin": "ICN",
       "destination": "BKK",
@@ -560,7 +1371,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "TG_ICN-BKK-LCC",
+      "routeGroup": "TG-ICN-BKK-LCC",
       "region": "BKK",
       "origin": "ICN",
       "destination": "BKK",
@@ -578,7 +1389,7 @@
       "enabled": true
     },
     {
-      "routeGroup": "TG_ICN-BKK-LCC",
+      "routeGroup": "TG-ICN-BKK-LCC",
       "region": "BKK",
       "origin": "ICN",
       "destination": "BKK",
@@ -596,15 +1407,15 @@
       "enabled": true
     },
     {
-      "routeGroup": "ICN-PQC-9G",
-      "region": "푸꾸옥",
+      "routeGroup": "TG-ICN-BKK-LCC",
+      "region": "BKK",
       "origin": "ICN",
-      "destination": "PQC",
-      "airline": "9G",
-      "depFlight": "9G451",
-      "retFlight": "9G450",
-      "startDate": "",
-      "endDate": "2027-03-23",
+      "destination": "BKK",
+      "airline": "7C",
+      "depFlight": "7C2503",
+      "retFlight": "7C2504",
+      "startDate": "2026-11-26",
+      "endDate": "2027-03-24",
       "days": [
         4
       ],
@@ -614,17 +1425,34 @@
       "enabled": true
     },
     {
-      "routeGroup": "CN_ICN-TAO-SC",
-      "region": "칭다오",
+      "routeGroup": "TG-ICN-BKK-KE",
+      "region": "BKK",
       "origin": "ICN",
-      "destination": "TAO",
-      "airline": "SC",
-      "depFlight": "SC4624",
-      "retFlight": "SC4615",
-      "startDate": "",
-      "endDate": "2027-03-27",
+      "destination": "BKK",
+      "airline": "KE",
+      "depFlight": "KE657",
+      "retFlight": "KE654",
+      "startDate": "2026-11-26",
+      "endDate": "2027-03-24",
       "days": [
-        2,
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "TG-ICN-BKK-KE",
+      "region": "BKK",
+      "origin": "ICN",
+      "destination": "BKK",
+      "airline": "KE",
+      "depFlight": "KE657",
+      "retFlight": "KE658",
+      "startDate": "2026-11-26",
+      "endDate": "2027-11-15",
+      "days": [
         3
       ],
       "pax": 4,
@@ -633,7 +1461,43 @@
       "enabled": true
     },
     {
-      "routeGroup": "CN_ICN-TAO-KE",
+      "routeGroup": "TG-ICN-BKK-KE",
+      "region": "BKK",
+      "origin": "ICN",
+      "destination": "BKK",
+      "airline": "KE",
+      "depFlight": "KE657",
+      "retFlight": "KE652",
+      "startDate": "2027-10-31",
+      "endDate": "2027-11-15",
+      "days": [
+        3
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "IN-ICN-MDC-ZE",
+      "region": "MDC",
+      "origin": "ICN",
+      "destination": "MDC",
+      "airline": "ZE",
+      "depFlight": "ZE535",
+      "retFlight": "ZE536",
+      "startDate": "",
+      "endDate": "2027-10-27",
+      "days": [
+        4
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "CN-ICN-TAO-KE",
       "region": "칭다오",
       "origin": "ICN",
       "destination": "TAO",
@@ -652,7 +1516,45 @@
       "enabled": true
     },
     {
-      "routeGroup": "CN_ICN-CKG",
+      "routeGroup": "CN-ICN-TAO",
+      "region": "칭다오",
+      "origin": "ICN",
+      "destination": "TAO",
+      "airline": "SC",
+      "depFlight": "SC4624",
+      "retFlight": "SC4615",
+      "startDate": "",
+      "endDate": "2027-03-27",
+      "days": [
+        2,
+        3
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "CN-ICN-TAO",
+      "region": "칭다오",
+      "origin": "ICN",
+      "destination": "TAO",
+      "airline": "TW",
+      "depFlight": "TW607",
+      "retFlight": "TW608",
+      "startDate": "2026-11-24",
+      "endDate": "2027-10-25",
+      "days": [
+        2,
+        3
+      ],
+      "pax": 4,
+      "bookingClass": "Y",
+      "fareOnly": true,
+      "enabled": true
+    },
+    {
+      "routeGroup": "CN-ICN-CKG",
       "region": "중경",
       "origin": "ICN",
       "destination": "CKG",

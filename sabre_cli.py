@@ -11,10 +11,12 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from openpyxl import load_workbook
 
 import sabre_core as c
+import sabre_schedule as sched
 import sabre_terminal as t
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -83,46 +85,13 @@ def select_jobs(routes: list[dict], *, groups: list[str] | None = None, regions:
     return jobs
 
 
-def summarize_workbook(path: Path) -> dict:
-    wb = load_workbook(path, read_only=True)
-    try:
-        vals = [row[1] for row in wb.active.iter_rows(min_row=2, values_only=True)]
-    finally:
-        wb.close()
-    return {
-        "file": str(path),
-        "totalDays": len(vals),
-        "fares": sum(isinstance(v, int) for v in vals),
-        "soldOut": sum(v == c.SOLD for v in vals),
-        "errors": sum(v == c.ERR for v in vals),
-    }
+summarize_workbook = c.summarize_workbook
+_pid_alive = c.pid_alive
+login_with_otp_retry = t.login_with_otp_retry
 
 
 def _emit(payload: dict) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
-
-
-def _pid_alive(pid: int) -> bool:
-    if not pid or pid <= 0:
-        return False
-    if os.name == "nt":
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        STILL_ACTIVE = 259
-        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
-        if not handle:
-            return False
-        try:
-            code = ctypes.c_ulong()
-            if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return code.value == STILL_ACTIVE
-            return False
-        finally:
-            ctypes.windll.kernel32.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
 
 
 def _write_json(path: Path, data: dict) -> None:
@@ -134,64 +103,82 @@ def _read_active_lock(logs_dir: Path = LOGS_DIR) -> int | None:
     if not lock_p.exists():
         return None
     try:
-        pid = int(json.loads(lock_p.read_text(encoding="utf-8")).get("pid") or 0)
-    except Exception:
-        pid = 0
+        data = json.loads(lock_p.read_text(encoding="utf-8"))
+        pid = int(data.get("pid") or 0)
+        is_kernel = bool(data.get("kernelLock"))
+    except (OSError, ValueError):
+        return -1  # 생성 중이거나 손상된 잠금은 임의 삭제하지 않는다.
     if pid and _pid_alive(pid):
         return pid
-    lock_p.unlink(missing_ok=True)
-    return None
+    if is_kernel:
+        # 커널 잠금 표시가 있는 경우 OS 커널 잠금(execution.oslock) 점유 여부를 함께 확인한다.
+        probe = c.try_acquire_execution_lock(logs_dir, source="probe")
+        if probe is None:
+            owner = c.read_execution_owner(logs_dir) or {}
+            return int(owner.get("pid") or -1)
+        probe.release()
+        return None
+    return -1  # 죽은 구버전 잠금도 자동 삭제하면 다른 시작 프로세스의 새 잠금을 지울 수 있다.
 
 
-def login_with_otp_retry(
-    cfg: dict,
-    log,
-    stop: threading.Event,
-    stage1_interval: float = 300.0,
-    stage1_resends: int = 5,
-    stage2_interval: float = 600.0,
-    stage2_attempts: int = 3,
-    sleep_fn=time.sleep,
-) -> tuple[bool, int, str]:
-    """1단계(5분×5회 재전송) 실패 시 2단계(10분 간격 3회)로 모바일 OTP 승인을 재시도한다."""
-    auth_failed = False
+class FilePause:
+    """CLI 요청을 GUI와 동일한 엔진의 is_set() 경계에 연결한다."""
 
-    def wrapped_log(msg: str, prog=None) -> None:
-        nonlocal auth_failed
-        if "아이디/비밀번호 오류" in str(msg):
-            auth_failed = True
-        log(msg, prog)
+    def __init__(self, path: Path, on_change):
+        self.path = path
+        self.on_change = on_change
+        self.paused = False
 
-    attempts = 1
-    log("[로그인 1단계] 5분 간격 최대 5회 Okta 푸시 대기 시작")
-    if t.launch_and_login(cfg, wrapped_log, stop, push_resend_interval=stage1_interval, max_push_resends=stage1_resends):
-        return True, attempts, ""
-    if auth_failed:
-        return False, attempts, "아이디/비밀번호 오류로 로그인 중단"
-    for idx in range(1, stage2_attempts + 1):
-        if stop.is_set():
-            return False, attempts, "중단됨"
-        log(f"[로그인 2단계 {idx}/{stage2_attempts}] {int(stage2_interval // 60)}분 대기 후 재시도")
-        sleep_fn(stage2_interval)
-        if stop.is_set():
-            return False, attempts, "중단됨"
-        attempts += 1
-        if t.launch_and_login(cfg, wrapped_log, stop, force_relogin=True, push_resend_interval=90.0, max_push_resends=0):
-            return True, attempts, ""
-        if auth_failed:
-            return False, attempts, "아이디/비밀번호 오류로 로그인 중단"
-    return False, attempts, "모바일 OTP 미승인으로 로그인 실패"
+    def is_set(self) -> bool:
+        paused = self.path.exists()
+        if paused != self.paused:
+            self.paused = paused
+            self.on_change(paused)
+        return paused
 
 
-def read_batch_status(day_str: str | None = None, logs_dir: Path = LOGS_DIR) -> dict:
-    day = (day_str or date.today().strftime("%Y%m%d")).replace("-", "").strip()
-    res_p = logs_dir / f"batch_{day}.json"
+def request_pause(paused: bool) -> dict:
+    pid = _read_active_lock(LOGS_DIR)
+    if not pid or pid < 0:
+        return {"ok": False, "error": "실행 중인 CLI 조회가 없습니다."}
+    try:
+        lock = json.loads((LOGS_DIR / "batch.lock").read_text(encoding="utf-8"))
+        if lock.get("pid") != pid:
+            return {"ok": False, "error": "실행 대상이 변경되었습니다. 상태 확인 후 다시 요청하세요."}
+        if not lock.get("pauseControl"):
+            return {"ok": False, "error": "이 실행은 일시정지를 지원하지 않습니다. 업데이트 후 다시 실행하세요."}
+        path = LOGS_DIR / f"pause_{pid}"
+        if paused:
+            path.touch()
+        else:
+            path.unlink(missing_ok=True)
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "error": f"CLI 제어 요청 실패: {exc}"}
+    return {"ok": True, "pid": pid, "status": "pause_requested" if paused else "resume_requested"}
+
+
+def read_batch_status(day_str: str | None = None, logs_dir: Path = LOGS_DIR, *, today: date | None = None) -> dict:
+    base_day = today or date.today()
+    explicit = (day_str or "").replace("-", "").strip()
+    if explicit:
+        day = explicit
+        res_p = logs_dir / f"batch_{day}.json"
+    else:
+        today_s = base_day.strftime("%Y%m%d")
+        yest_s = (base_day - timedelta(days=1)).strftime("%Y%m%d")
+        res_today = logs_dir / f"batch_{today_s}.json"
+        res_yest = logs_dir / f"batch_{yest_s}.json"
+        if res_today.exists() or not res_yest.exists():
+            day, res_p = today_s, res_today
+        else:
+            day, res_p = yest_s, res_yest
     log_p = logs_dir / f"batch_{day}.log"
     if not res_p.exists():
         return {"ok": False, "status": "not_found", "date": day, "resultFile": str(res_p)}
     data = json.loads(res_p.read_text(encoding="utf-8"))
+    data.setdefault("date", day)
     pid = int(data.get("pid") or 0)
-    if data.get("status") == "running":
+    if data.get("status") in ("running", "paused"):
         data["pidAlive"] = _pid_alive(pid)
         if not data["pidAlive"]:
             data["status"] = "crashed"
@@ -210,6 +197,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--otp-retry", action="store_true", help="모바일 OTP 2단계 재시도(5분×5회 → 10분×3회) 적용")
     ap.add_argument("--detach", action="store_true", help="백그라운드 독립 프로세스로 실행 후 즉시 JSON 반환")
     ap.add_argument("--status", nargs="?", const="", default=None, help="배치 실행 결과 확인 (생략=오늘, 또는 YYYYMMDD)")
+    control = ap.add_mutually_exclusive_group()
+    control.add_argument("--pause", action="store_true", help="실행 중인 CLI 조회를 현재 조회 완료 후 일시정지")
+    control.add_argument("--resume", action="store_true", help="일시정지한 CLI 조회 재개")
     ap.add_argument("--result-file", help=argparse.SUPPRESS)
     ap.add_argument("--log-file", help=argparse.SUPPRESS)
     ap.add_argument("--all", action="store_true", help="사용 중인 모든 노선·항공일수 조회")
@@ -220,15 +210,97 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--start", help="조회 시작일 YYYY-MM-DD (기본: 오늘+3일)")
     ap.add_argument("--end", help="조회 종료일 YYYY-MM-DD (생략 시 노선별 종료일)")
     ap.add_argument("--routes", help="노선 JSON 파일 경로 지정 (기본: 같은 폴더의 sabre-routes.json)")
+    ap.add_argument("--undo-routes", action="store_true", help="최근 백업으로 노선 목록(sabre-routes.json) 1단계 되돌리기")
     ap.add_argument("--no-bg", action="store_true", help="브라우저 창을 최소화하지 않음")
+    ap.add_argument("--baggage", action="store_true", help="수화물포함조회 적용")
+    ap.add_argument("--no-baggage", action="store_true", help="예약 설정 시 수화물포함조회 해제")
+    ap.add_argument("--schedule-list", action="store_true", help="주간 예약 편성·작업 스케줄러 상태·배정 현황 JSON 출력")
+    ap.add_argument("--schedule-set", help="지정 요일(mon~sun, 월~일) 또는 all(공통 조건 전체 요일 일괄 적용) 예약 설정 저장 및 작업 반영")
+    ap.add_argument("--schedule-enable", action="store_true", help="--schedule-set 시 해당 요일 사용 켜기")
+    ap.add_argument("--schedule-disable", action="store_true", help="--schedule-set 시 해당 요일 사용 끄기")
+    ap.add_argument("--schedule-time", help="공통 예약 실행 시각 HH:MM (전체 요일 동일 적용)")
+    ap.add_argument("--schedule-period", choices=("auto", "manual"), help="공통 조회 기간 모드(auto | manual, 전체 요일 동일 적용)")
+    ap.add_argument("--schedule-offset", type=int, help="공통 auto 모드 시작일 오프셋(기본 3, 전체 요일 동일 적용)")
+    ap.add_argument("--schedule-groups", help="요일에 배정할 노선그룹 쉼표 구분")
+    ap.add_argument("--schedule-add-groups", help="--schedule-set 요일에 기존 배정을 유지한 채 노선그룹 추가(쉼표 구분, 중복 배정 가능)")
+    ap.add_argument("--schedule-remove-groups", help="--schedule-set 요일에서 지정 노선그룹만 제외(쉼표 구분)")
+    ap.add_argument("--schedule-move-to", help="--schedule-set 요일의 --schedule-groups 노선들을 지정 요일로 이동")
+    ap.add_argument("--schedule-clear-groups", action="store_true", help="요일 배정 노선그룹 전체 비우기")
+    ap.add_argument("--apply-options-all", action="store_true", help="(하위 호환) 시각·조회기간·수화물 옵션은 기본적으로 전체 요일에 동일 적용됨")
+    ap.add_argument("--schedule-enable-day", help="지정 요일 예약만 사용 켜기")
+    ap.add_argument("--schedule-disable-day", help="지정 요일 예약만 사용 끄기")
+    ap.add_argument("--schedule-auto-assign", nargs="?", const="", default=None, help="지정 요일(쉼표 구분, 생략 시 저장된 배정 요일)에 전체 노선 그룹 균등 자동 배정")
+    ap.add_argument("--schedule-sync-routes", action="store_true", help="현재 노선 목록 기준으로 삭제 그룹 정리 및 신규 노선 자동 편입")
+    ap.add_argument("--schedule-auto-sync", action="store_true", help="노선 추가·삭제 자동 반영 켜기")
+    ap.add_argument("--no-schedule-auto-sync", action="store_true", help="노선 추가·삭제 자동 반영 끄기")
+    ap.add_argument("--schedule-sync", action="store_true", help="현재 실행 경로로 Windows 예약 작업 재등록")
+    ap.add_argument("--schedule-clear", action="store_true", help="이 프로그램의 모든 요일 예약 작업 해제")
+    ap.add_argument("--schedule-run", help="지정 요일(mon~sun 또는 월~일) 예약 즉시 실행")
+    ap.add_argument("--schedule-status", nargs="?", const="", default=None, help="요일별 예약 실행 결과 조회")
     args = ap.parse_args(argv)
+
+    if args.pause or args.resume:
+        if any((args.list, args.login, args.detach, args.all, args.group, args.region,
+                args.airline, args.days, args.start, args.end, args.routes,
+                args.status is not None, args.result_file, args.log_file, args.otp_retry, args.no_bg,
+                args.baggage, args.no_baggage, args.schedule_list, args.schedule_set,
+                args.schedule_enable_day, args.schedule_disable_day, args.schedule_sync,
+                args.schedule_auto_assign is not None, args.schedule_sync_routes,
+                args.schedule_auto_sync, args.no_schedule_auto_sync,
+                args.schedule_add_groups, args.schedule_remove_groups, args.schedule_move_to,
+                args.schedule_clear, args.schedule_run, args.schedule_status is not None, args.undo_routes)):
+            ap.error("--pause/--resume는 다른 실행 옵션과 함께 사용할 수 없습니다.")
+        result = request_pause(args.pause)
+        _emit(result)
+        return 0 if result["ok"] else 1
 
     if args.status is not None:
         st = read_batch_status(args.status or None)
         _emit(st)
         return 0 if st.get("status") != "not_found" else 1
 
+    if args.schedule_status is not None:
+        try:
+            res = sched.read_schedule_results(args.schedule_status or None, logs_dir=LOGS_DIR)
+        except ValueError as exc:
+            _emit({"ok": False, "error": str(exc)})
+            return 1
+        _emit(res)
+        return 0
+
     routes_path = resolve_routes_path(args.routes)
+
+    if args.undo_routes:
+        backup_dir = routes_path.parent / "backups"
+        try:
+            res = c.undo_latest_route_backup(routes_path, backup_dir)
+        except (OSError, ValueError) as exc:
+            _emit({"ok": False, "error": str(exc)})
+            return 1
+        schedules_path = routes_path.parent / "sabre-schedules.json"
+        if schedules_path.exists():
+            current = sched.load_schedules(schedules_path)
+            updated, diff = sched.sync_routes_into_schedules(res["routes"], current)
+            if diff.get("changed"):
+                be = sched.TaskSchedulerBackend()
+                spec = sched.resolve_runner_spec(schedules_path.parent, task_folder=be.task_folder)
+                sched.save_and_sync_schedules(updated, schedules_path=schedules_path, backend=be, runner_spec=spec)
+        _emit({
+            "ok": True,
+            "routesPath": str(routes_path),
+            "restoredFrom": res["restoredFrom"],
+            "routeCount": len(res["routes"]),
+        })
+        return 0
+
+    if (args.schedule_list or args.schedule_set or args.schedule_enable_day
+            or args.schedule_disable_day or args.schedule_sync or args.schedule_clear
+            or args.schedule_auto_assign is not None or args.schedule_sync_routes):
+        return _handle_schedule_cli(args, routes_path)
+
+    if args.schedule_run:
+        return _handle_schedule_run_cli(args, routes_path)
+
     routes = c.load_routes(routes_path)
     log_fp = None
     if args.log_file:
@@ -274,7 +346,14 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.detach:
-        active_pid = _read_active_lock()
+        probe_lock = c.try_acquire_execution_lock(LOGS_DIR, source="cli_detach_probe")
+        if probe_lock is None:
+            owner = c.read_execution_owner(LOGS_DIR) or {}
+            pid = int(owner.get("pid") or -1)
+            _emit({"ok": False, "alreadyRunning": True, "pid": pid, "error": f"이미 실행 중인 조회가 있습니다(PID {pid})."})
+            return 1
+        probe_lock.release()
+        active_pid = _read_active_lock(LOGS_DIR)
         if active_pid:
             _emit({"ok": False, "alreadyRunning": True, "pid": active_pid, "error": f"이미 실행 중인 배치가 있습니다(PID {active_pid})."})
             return 1
@@ -294,6 +373,8 @@ def main(argv: list[str] | None = None) -> int:
                 child_cmd += [flag, val]
         if args.no_bg:
             child_cmd.append("--no-bg")
+        if args.baggage:
+            child_cmd.append("--baggage")
         flags = (
             getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             | getattr(subprocess, "DETACHED_PROCESS", 0)
@@ -301,23 +382,31 @@ def main(argv: list[str] | None = None) -> int:
         )
         proc = subprocess.Popen(child_cmd, cwd=str(BASE_DIR), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
-        init_meta = {
-            "ok": True,
-            "status": "running",
-            "pid": proc.pid,
-            "startedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "start": start.isoformat(),
-            "groups": _split_csv(args.group),
-            "routesPath": str(routes_path),
-            "logFile": str(log_p),
-        }
-        _write_json(LOGS_DIR / "batch.lock", {"pid": proc.pid, "startedAt": init_meta["startedAt"]})
-        _write_json(res_p, init_meta)
+        # 자식이 상태와 잠금을 소유한다. 부모가 빠른 완료 결과를 덮어쓰지 않는다.
         _emit({"ok": True, "detached": True, "pid": proc.pid, "resultFile": str(res_p), "logFile": str(log_p)})
         return 0
 
-    res_path = Path(args.result_file) if args.result_file else None
-    lock_path = LOGS_DIR / "batch.lock" if res_path else None
+    res_path = Path(args.result_file) if args.result_file else LOGS_DIR / f"batch_{date.today():%Y%m%d}.json"
+    lock_path = LOGS_DIR / "batch.lock"
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    exec_lock = c.try_acquire_execution_lock(LOGS_DIR, source="cli")
+    if exec_lock is None:
+        owner = c.read_execution_owner(LOGS_DIR) or {}
+        _emit({"ok": False, "alreadyRunning": True, "pid": int(owner.get("pid") or -1),
+               "error": "다른 조회(GUI/CLI/예약)가 이미 실행 중입니다."})
+        return 1
+    if _read_active_lock(LOGS_DIR):
+        exec_lock.release()
+        _emit({"ok": False, "error": "CLI 잠금이 있습니다. 비정상 종료였다면 실행 프로세스가 없음을 확인한 뒤 logs/batch.lock을 수동 정리하세요."})
+        return 1
+    pause_path = LOGS_DIR / f"pause_{os.getpid()}"
+    pause_path.unlink(missing_ok=True)
+    try:
+        _write_json(lock_path, {"pid": os.getpid(), "pauseControl": True, "kernelLock": True, "source": "cli"})
+    except OSError:
+        exec_lock.release()
+        _emit({"ok": False, "error": "다른 CLI 조회가 시작 중입니다."})
+        return 1
     started_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     t0, today = time.monotonic(), date.today()
     completed, failed, group_summaries = [], [], []
@@ -337,7 +426,7 @@ def main(argv: list[str] | None = None) -> int:
             "failed": failed,
             "groupSummaries": group_summaries,
         }
-        if status != "running":
+        if status not in ("running", "paused"):
             payload["finishedAt"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         if error:
             payload["error"] = error
@@ -347,9 +436,13 @@ def main(argv: list[str] | None = None) -> int:
             _write_json(res_path, payload)
         return payload
 
+    def pause_changed(paused: bool) -> None:
+        log("일시정지됨" if paused else "조회 재개")
+        _save_progress("paused" if paused else "running", True)
+
+    pause = FilePause(pause_path, pause_changed)
     try:
-        if lock_path is not None:
-            _write_json(lock_path, {"pid": os.getpid(), "startedAt": started_at})
+        _save_progress("running", True)
         if args.otp_retry:
             ok_login, login_attempts, reason = login_with_otp_retry(cfg, log, stop)
             if not ok_login:
@@ -370,12 +463,16 @@ def main(argv: list[str] | None = None) -> int:
             is_multi = len(grp_items) >= 2
             grp_done: list[tuple[dict, int, Path]] = []
             for route, days, job_start, end in grp_items:
+                if t.wait_for_resume(stop, pause):
+                    aborted = True
+                    break
                 seq += 1
                 name = f"{rg} {c.route_region(route)} {c.flight_pair_label(route)} +{days}"
                 log(f"시작: {name} ({job_start} ~ {end})")
                 job_out = c.temp_job_path(route, days, job_start, today, seq=seq, root=out_root) if is_multi else None
                 try:
-                    path = t.run_job(route, days, job_start, end, today, log, stop, background=not args.no_bg, cfg=cfg, out_path=job_out)
+                    path = t.run_job(route, days, job_start, end, today, log, stop, background=not args.no_bg, cfg=cfg,
+                                     out_path=job_out, include_baggage=bool(args.baggage), pause=pause)
                 except Exception as exc:
                     failed.append({"job": name, "reason": str(exc)})
                     log(f"실패: {name} - {exc}")
@@ -412,14 +509,220 @@ def main(argv: list[str] | None = None) -> int:
         _emit(payload)
         return 0 if ok else 1
     finally:
+        pause_path.unlink(missing_ok=True)
         if lock_path is not None and lock_path.exists():
             try:
                 if int(json.loads(lock_path.read_text(encoding="utf-8")).get("pid") or 0) == os.getpid():
                     lock_path.unlink(missing_ok=True)
-            except Exception:
-                lock_path.unlink(missing_ok=True)
+            except (OSError, ValueError):
+                pass
+        exec_lock.release()
         if log_fp is not None:
             log_fp.close()
+
+
+def _handle_schedule_cli(args: argparse.Namespace, routes_path: Path) -> int:
+    schedules_path = sched.SCHEDULES_PATH
+    backend = sched.TaskSchedulerBackend()
+    spec = sched.resolve_runner_spec(schedules_path.parent, task_folder=backend.task_folder)
+    routes = c.load_routes(routes_path)
+    schedules = sched.load_schedules(schedules_path)
+
+    if args.schedule_clear:
+        try:
+            res = sched.clear_all_schedules(schedules_path=schedules_path, backend=backend)
+        except Exception as exc:
+            _emit({"ok": False, "error": str(exc)})
+            return 1
+        _emit(res)
+        return 0
+
+    if args.schedule_list:
+        try:
+            tasks = backend.query_tasks()
+            task_query_error = ""
+        except Exception as exc:
+            tasks = {}
+            task_query_error = str(exc)
+        summary = sched.compute_assignment_summary(routes, schedules)
+        drift = sched.check_registration_drift(schedules, tasks, spec)
+        results = sched.read_schedule_results(logs_dir=LOGS_DIR)
+        _emit({
+            "ok": True,
+            "schedulesPath": str(schedules_path),
+            "routesPath": str(routes_path),
+            "commonOptions": sched.extract_common_options(schedules),
+            "schedules": schedules,
+            "tasks": tasks,
+            "taskQueryError": task_query_error,
+            "assignmentSummary": summary,
+            "drift": drift,
+            "latestResults": results["latestByDay"],
+        })
+        return 0
+
+    if args.schedule_sync:
+        res = sched.save_and_sync_schedules(schedules, schedules_path=schedules_path, backend=backend, runner_spec=spec)
+        _emit(res)
+        return 0 if res.get("ok") else 1
+
+    if args.schedule_auto_assign is not None:
+        try:
+            target_days = _split_csv(args.schedule_auto_assign) if args.schedule_auto_assign.strip() else None
+            updated, stats = sched.auto_assign_groups_evenly(routes, schedules, target_days=target_days)
+            if args.schedule_auto_sync and args.no_schedule_auto_sync:
+                raise ValueError("--schedule-auto-sync와 --no-schedule-auto-sync를 동시에 지정할 수 없습니다.")
+            if args.schedule_auto_sync:
+                updated["autoSyncRoutes"] = True
+            elif args.no_schedule_auto_sync:
+                updated["autoSyncRoutes"] = False
+            res = sched.save_and_sync_schedules(updated, schedules_path=schedules_path, backend=backend, runner_spec=spec)
+        except ValueError as exc:
+            _emit({"ok": False, "error": str(exc)})
+            return 1
+        if res.get("ok"):
+            res["autoAssign"] = stats
+            res["assignmentSummary"] = sched.compute_assignment_summary(routes, res["schedules"])
+        _emit(res)
+        return 0 if res.get("ok") else 1
+
+    if args.schedule_sync_routes:
+        updated, diff = sched.sync_routes_into_schedules(routes, schedules)
+        res = sched.save_and_sync_schedules(updated, schedules_path=schedules_path, backend=backend, runner_spec=spec) if diff["changed"] else {"ok": True, "schedules": updated}
+        res["routeSync"] = diff
+        if res.get("ok"):
+            res["assignmentSummary"] = sched.compute_assignment_summary(routes, res["schedules"])
+        _emit(res)
+        return 0 if res.get("ok") else 1
+
+    try:
+        if args.schedule_enable_day or args.schedule_disable_day:
+            did = sched.normalize_day_id(args.schedule_enable_day or args.schedule_disable_day)
+            updated = json.loads(json.dumps(schedules))
+            if args.schedule_enable_day:
+                updated["masterEnabled"] = True
+            updated["days"][did]["enabled"] = bool(args.schedule_enable_day)
+        else:
+            if args.baggage and args.no_baggage:
+                raise ValueError("--baggage와 --no-baggage를 동시에 지정할 수 없습니다.")
+            common_patch: dict[str, Any] = {}
+            if args.schedule_time:
+                common_patch["time"] = args.schedule_time
+            if args.schedule_period:
+                common_patch["periodMode"] = args.schedule_period
+            if args.schedule_offset is not None:
+                common_patch["offsetDays"] = args.schedule_offset
+            if args.start is not None:
+                common_patch["startDate"] = args.start
+            if args.end is not None:
+                common_patch["endDate"] = args.end
+            if args.baggage:
+                common_patch["includeBaggage"] = True
+            elif args.no_baggage:
+                common_patch["includeBaggage"] = False
+
+            updated = json.loads(json.dumps(schedules))
+            target_raw = str(args.schedule_set or "").strip().lower()
+            if target_raw == "all":
+                if (args.schedule_clear_groups
+                        or args.schedule_groups is not None or args.schedule_add_groups is not None
+                        or args.schedule_remove_groups is not None or args.schedule_move_to is not None):
+                    raise ValueError("--schedule-set all에는 공통 옵션과 전체 활성화/비활성화(--schedule-enable/--schedule-disable)만 지정할 수 있습니다.")
+                if args.schedule_enable and args.schedule_disable:
+                    raise ValueError("--schedule-enable과 --schedule-disable을 동시에 지정할 수 없습니다.")
+                base_common = sched.extract_common_options(updated)
+                base_common.update(common_patch)
+                updated = sched.apply_common_options(updated, base_common)
+                if args.schedule_enable:
+                    updated = sched.set_master_enabled(updated, True)
+                elif args.schedule_disable:
+                    updated = sched.set_master_enabled(updated, False)
+            else:
+                did = sched.normalize_day_id(args.schedule_set)
+                if args.schedule_enable and args.schedule_disable:
+                    raise ValueError("--schedule-enable과 --schedule-disable을 동시에 지정할 수 없습니다.")
+                if args.schedule_move_to is not None:
+                    move_groups = [g.upper() for g in _split_csv(args.schedule_groups or "")]
+                    if not move_groups:
+                        raise ValueError("--schedule-move-to 사용 시 이동할 --schedule-groups를 지정해야 합니다.")
+                    for grp in move_groups:
+                        updated = sched.move_group_between_days(updated, did, args.schedule_move_to, grp)
+                elif args.schedule_clear_groups:
+                    updated = sched.clear_day_groups(updated, did)
+                elif args.schedule_groups is not None:
+                    updated["days"][did]["groups"] = [g.upper() for g in _split_csv(args.schedule_groups)]
+
+                if args.schedule_add_groups is not None:
+                    updated = sched.add_groups_to_day(updated, did, _split_csv(args.schedule_add_groups))
+                if args.schedule_remove_groups is not None:
+                    for grp in _split_csv(args.schedule_remove_groups):
+                        updated = sched.remove_group_from_day(updated, did, grp)
+
+                day_cfg = updated["days"][did]
+                if args.schedule_enable:
+                    updated["masterEnabled"] = True
+                    day_cfg["enabled"] = True
+                elif args.schedule_disable:
+                    day_cfg["enabled"] = False
+                elif args.schedule_clear_groups or args.schedule_groups is not None:
+                    day_cfg["enabled"] = bool(updated.get("masterEnabled", True) and day_cfg["groups"])
+                if common_patch or args.apply_options_all:
+                    merged_common = sched.extract_common_options(updated)
+                    merged_common.update(common_patch)
+                    updated = sched.apply_common_options(updated, merged_common)
+        res = sched.save_and_sync_schedules(updated, schedules_path=schedules_path, backend=backend, runner_spec=spec)
+    except ValueError as exc:
+        _emit({"ok": False, "error": str(exc)})
+        return 1
+
+    if res.get("ok"):
+        res["assignmentSummary"] = sched.compute_assignment_summary(routes, res["schedules"])
+    _emit(res)
+    return 0 if res.get("ok") else 1
+
+
+def _handle_schedule_run_cli(args: argparse.Namespace, routes_path: Path) -> int:
+    try:
+        did = sched.normalize_day_id(args.schedule_run)
+    except ValueError as exc:
+        _emit({"ok": False, "error": str(exc)})
+        return 1
+
+    if args.detach:
+        probe_lock = c.try_acquire_execution_lock(LOGS_DIR, source="cli_schedule_detach_probe")
+        if probe_lock is None:
+            owner = c.read_execution_owner(LOGS_DIR) or {}
+            pid = int(owner.get("pid") or -1)
+            _emit({"ok": False, "alreadyRunning": True, "pid": pid, "error": f"이미 실행 중인 조회가 있습니다(PID {pid})."})
+            return 1
+        probe_lock.release()
+        active_pid = _read_active_lock(LOGS_DIR)
+        if active_pid:
+            _emit({"ok": False, "alreadyRunning": True, "pid": active_pid, "error": f"이미 실행 중인 배치가 있습니다(PID {active_pid})."})
+            return 1
+        child_cmd = [sys.executable, "-X", "utf8", str(Path(__file__).resolve()), "--schedule-run", did]
+        if args.routes:
+            child_cmd += ["--routes", str(routes_path)]
+        flags = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+        proc = subprocess.Popen(child_cmd, cwd=str(BASE_DIR), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+        _emit({"ok": True, "detached": True, "dayId": did, "pid": proc.pid})
+        return 0
+
+    code, payload = sched.run_scheduled_day(
+        did,
+        trigger="cli",
+        schedules_path=sched.SCHEDULES_PATH,
+        routes_path=routes_path,
+        config_path=CONFIG_PATH,
+        logs_dir=LOGS_DIR,
+    )
+    _emit(payload)
+    return code
 
 
 if __name__ == "__main__":

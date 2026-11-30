@@ -1,27 +1,32 @@
 """세이버자동조회 메인 화면 (PySide6 Qt6 + QSS)."""
 from __future__ import annotations
 
+import ctypes
+import json
 import os
 import sys
 import threading
-import ctypes
 import urllib.request
 import webbrowser
+from copy import deepcopy
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPixmap
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout,
-    QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar, QProgressDialog,
-    QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QProgressDialog,
+    QPushButton, QScrollArea, QStyle, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
 import sabre_core as c
+import sabre_schedule as sched
 import sabre_terminal as t
 import sabre_updater as u
 from sabre_manage import ManageWindow
+from sabre_schedule_ui import ScheduleWindow
 from sabre_ui import (
     BACKUP_DIR, BASE_DIR, CONFIG_PATH, FIELDS, MANAGE_COLS, ROUTES_PATH,
     EndDatePreviewDialog, LoginDialog, LogWindow, OutputPathDialog, RouteBackupDialog,
@@ -33,6 +38,25 @@ from sabre_ui import (
 )
 
 MANUAL_URL = "https://kaknakiak.github.io/sabre-auto-lookup/"
+SINGLE_INSTANCE_KEY = "NaeilTour.SabreAutoLookup.SingleInstance"
+
+
+def notify_existing_instance(server_name: str = SINGLE_INSTANCE_KEY, timeout_ms: int = 500) -> bool:
+    """이미 실행 중인 GUI 인스턴스가 있으면 복원 신호를 보내고 True를 반환한다."""
+    sock = QLocalSocket()
+    sock.connectToServer(server_name)
+    if not sock.waitForConnected(timeout_ms):
+        return False
+    if os.name == "nt":
+        try:
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)
+        except Exception:
+            pass
+    sock.write(b"SHOW\n")
+    sock.flush()
+    sock.waitForBytesWritten(timeout_ms)
+    sock.disconnectFromServer()
+    return True
 
 
 def resolve_manual_target(remote_url: str = MANUAL_URL, timeout: float = 2.5) -> str:
@@ -72,16 +96,29 @@ class App(QMainWindow):
             self.setWindowIcon(icon)
         self.resize(1120, 640)
         self.stop = threading.Event()
+        self.pause = threading.Event()
         self.routes = c.load_routes(ROUTES_PATH)
+        self._route_undo_stack: list[tuple[str, list[dict]]] = []
         self.session_cfg: dict | None = None
         self.log_lines: list[str] = []
         self.log_win: LogWindow | None = None
         self.manage_win: ManageWindow | None = None
+        self.schedule_win: ScheduleWindow | None = None
         self.single_result_win: SingleDateResultDialog | None = None
+        self._last_single_result: tuple[str, str] | None = None
         self._end_autofilled = False
         self._running = False
+        self._exec_lock: c.ExecutionLock | None = None
         self._update_checking = False
         self._update_dl_dlg: QProgressDialog | None = None
+        self._force_quit = False
+        self._tray_notified = False
+        self._about_to_quit_connected = False
+        self._instance_server: QLocalServer | None = None
+        self.tray_icon: QSystemTrayIcon | None = None
+        self.tray_menu: QMenu | None = None
+        self.tray_open_action: QAction | None = None
+        self.tray_quit_action: QAction | None = None
         self.group_cards: dict[str, tuple[QFrame, QPushButton]] = {}
         self.job_entries: list[tuple[str, QCheckBox, dict, int]] = []
 
@@ -95,6 +132,11 @@ class App(QMainWindow):
 
         self.build_menu()
         self.build_auto()
+        self._setup_tray()
+        qapp = QApplication.instance()
+        if qapp is not None:
+            qapp.aboutToQuit.connect(self._cleanup_tray)
+            self._about_to_quit_connected = True
         self.refresh_jobs()
         if os.environ.get("SABRE_NO_UPDATE_CHECK") != "1" and "unittest" not in sys.modules:
             QTimer.singleShot(300, self.check_expired_routes)
@@ -134,6 +176,12 @@ class App(QMainWindow):
         self.backup_routes_action.triggered.connect(self.open_route_backup_settings)
         self.settings_menu.addAction(self.backup_routes_action)
 
+        self.settings_menu.addSeparator()
+        self.schedule_action = QAction("주간 예약 실행 편성", self)
+        self.schedule_action.setShortcut(QKeySequence("Ctrl+T"))
+        self.schedule_action.triggered.connect(self.open_schedule_window)
+        self.settings_menu.addAction(self.schedule_action)
+
         self.help_menu = mb.addMenu("도움말")
         self.help_menu.addAction("업데이트 확인", lambda: self.check_for_updates(manual=True))
         self.help_menu.addAction("사용 안내", self.show_help)
@@ -164,12 +212,39 @@ class App(QMainWindow):
         self.end_edit.editingFinished.connect(lambda: format_date_edit(self.end_edit))
 
         self.login_btn = QPushButton("브라우저 실행/로그인")
+        self.login_btn.setObjectName("SmallBtn")
         self.login_btn.clicked.connect(self.login)
         self.single_date_chk = QCheckBox("단건 일정 조회")
         self.single_date_chk.toggled.connect(self.on_single_date_toggle)
+        self.baggage_chk = QCheckBox("수화물포함조회")
         self.run_btn = QPushButton("▶ 조회 시작")
         self.run_btn.setObjectName("PrimaryBtn")
         self.run_btn.clicked.connect(self.on_run_button_click)
+        self.stop_btn = QPushButton()
+        self.stop_btn.setObjectName("StopBtn")
+        self.stop_btn.setFixedSize(28, 28)
+        self.stop_btn.setToolTip("조회 정지")
+        self.stop_btn.setAccessibleName("조회 정지")
+        self.stop_btn.setEnabled(False)
+        stop_pm = QPixmap(14, 14)
+        stop_pm.fill(Qt.GlobalColor.transparent)
+        stop_painter = QPainter(stop_pm)
+        stop_painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        stop_painter.setPen(Qt.PenStyle.NoPen)
+        stop_painter.setBrush(QColor("#ffffff"))
+        stop_painter.drawRoundedRect(2, 2, 10, 10, 2, 2)
+        stop_painter.end()
+        self.stop_btn.setIcon(QIcon(stop_pm))
+        self.stop_btn.setIconSize(QSize(14, 14))
+        self.stop_btn.setStyleSheet(
+            "QPushButton { background: #ef4444; color: white; border: none; "
+            "border-radius: 7px; padding: 0px; min-width: 0px; min-height: 0px; }"
+            "QPushButton:hover { background: #dc2626; }"
+            "QPushButton:pressed { background: #b91c1c; }"
+            "QPushButton:focus { border: 2px solid #991b1b; }"
+            "QPushButton:disabled { background: #fecaca; color: white; }"
+        )
+        self.stop_btn.clicked.connect(self.stop_run)
 
         tb_lay.addWidget(self.start_lbl)
         tb_lay.addWidget(self.start_edit)
@@ -193,9 +268,10 @@ class App(QMainWindow):
         tb_lay.addWidget(self.single_pax_lbl)
         tb_lay.addWidget(self.single_pax_edit)
         tb_lay.addStretch()
-        tb_lay.addWidget(self.login_btn)
         tb_lay.addWidget(self.single_date_chk)
+        tb_lay.addWidget(self.baggage_chk)
         tb_lay.addWidget(self.run_btn)
+        tb_lay.addWidget(self.stop_btn)
         root_lay.addWidget(toolbar)
 
         panel = QFrame()
@@ -216,9 +292,9 @@ class App(QMainWindow):
         self.main_search_edit.setFixedWidth(260)
         self.main_search_edit.textChanged.connect(self.filter_job_cards)
 
-        folder_btn = QPushButton("폴더열기")
-        folder_btn.setObjectName("SmallBtn")
-        folder_btn.clicked.connect(self.open_output_dir)
+        self.folder_btn = QPushButton("폴더열기")
+        self.folder_btn.setObjectName("SmallBtn")
+        self.folder_btn.clicked.connect(self.open_output_dir)
         self.all_toggle_btn = QPushButton("전체 선택")
         self.all_toggle_btn.setObjectName("SmallBtn")
         self.all_toggle_btn.clicked.connect(self.toggle_all_jobs)
@@ -227,7 +303,8 @@ class App(QMainWindow):
         head_lay.addSpacing(4)
         head_lay.addWidget(self.main_search_edit)
         head_lay.addStretch()
-        head_lay.addWidget(folder_btn)
+        head_lay.addWidget(self.login_btn)
+        head_lay.addWidget(self.folder_btn)
         head_lay.addWidget(self.all_toggle_btn)
         panel_lay.addWidget(head)
 
@@ -282,6 +359,15 @@ class App(QMainWindow):
         self.manage_win = ManageWindow(self)
         self.manage_win.show()
 
+    def open_schedule_window(self) -> None:
+        if self.schedule_win is not None and self.schedule_win.isVisible():
+            self.schedule_win.showNormal()
+            self.schedule_win.raise_()
+            self.schedule_win.activateWindow()
+            return
+        self.schedule_win = ScheduleWindow(self)
+        self.schedule_win.show()
+
     def _save_routes_file(self) -> None:
         c.save_routes(
             ROUTES_PATH,
@@ -317,6 +403,7 @@ class App(QMainWindow):
         if ans != QMessageBox.StandardButton.Yes:
             return 0
         drop = {idx for idx, _ in expired}
+        self.push_route_undo("만료 노선 삭제")
         self.routes = [r for i, r in enumerate(self.routes) if i not in drop]
         self.save_routes_and_refresh()
         self.log(f"조회종료일 경과 노선 {len(expired)}건 삭제 완료")
@@ -324,6 +411,8 @@ class App(QMainWindow):
 
     def open_route_backup_settings(self) -> None:
         def _apply_restored(routes: list[dict]) -> None:
+            if self.routes != routes:
+                self.push_route_undo("백업 복원")
             self.routes = routes
             if self.manage_win is not None and self.manage_win.isVisible():
                 self.manage_win.refresh_table()
@@ -444,8 +533,9 @@ class App(QMainWindow):
 
     def _refresh_run_button(self) -> None:
         if self._running:
-            self.run_btn.setText("정지 중..." if self.stop.is_set() else "■ 정지")
-            self.run_btn.setObjectName("DangerBtn")
+            self.run_btn.setText("정지 중..." if self.stop.is_set() else
+                                 "▶ 이어서 조회" if self.pause.is_set() else "Ⅱ 일시정지")
+            self.run_btn.setObjectName("PrimaryBtn")
             self.run_btn.setEnabled(not self.stop.is_set())
         elif self.single_date_chk.isChecked():
             self.run_btn.setText("▶ 최저가 확인")
@@ -456,15 +546,32 @@ class App(QMainWindow):
             self.run_btn.setObjectName("PrimaryBtn")
             self.run_btn.setEnabled(True)
         self.single_date_chk.setEnabled(not self._running)
+        self.baggage_chk.setEnabled(not self._running)
+        self.login_btn.setEnabled(not self._running)
+        self.stop_btn.setEnabled(self._running and not self.stop.is_set())
         self.run_btn.style().unpolish(self.run_btn)
         self.run_btn.style().polish(self.run_btn)
 
     def on_run_button_click(self) -> None:
         if self._running:
-            self.stop.set()
+            if self.stop.is_set():
+                return
+            if self.pause.is_set():
+                self.pause.clear()
+                self.log("조회 재개")
+            else:
+                self.pause.set()
+                self.log("일시정지 요청: 현재 조회를 마친 뒤 다음 조회 전에 대기합니다.")
             self._refresh_run_button()
             return
         self.start_run()
+
+    def stop_run(self) -> None:
+        if self._running:
+            self.stop.set()
+            self.pause.clear()
+            self.log("정지 요청: 현재 조회를 마친 뒤 저장하고 종료합니다.")
+            self._refresh_run_button()
 
     def show_help(self) -> None:
         self.log("HTML 사용 안내 매뉴얼을 브라우저로 여는 중...")
@@ -586,24 +693,156 @@ class App(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "업데이트 실행 실패", str(exc))
 
+    def _setup_tray(self) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        tray_icon = self.windowIcon()
+        if tray_icon.isNull():
+            tray_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
+        self.tray_icon = QSystemTrayIcon(tray_icon, self)
+        self.tray_icon.setToolTip(self.windowTitle())
+
+        self.tray_menu = QMenu(self)
+        self.tray_open_action = QAction("열기", self)
+        self.tray_open_action.triggered.connect(self.restore_from_tray)
+        self.tray_quit_action = QAction("종료", self)
+        self.tray_quit_action.triggered.connect(self.quit_app)
+        self.tray_menu.addAction(self.tray_open_action)
+        self.tray_menu.addSeparator()
+        self.tray_menu.addAction(self.tray_quit_action)
+        self.tray_menu.setDefaultAction(self.tray_open_action)
+
+        self.tray_icon.setContextMenu(self.tray_menu)
+        self.tray_icon.activated.connect(self._on_tray_activated)
+        self.tray_icon.show()
+
+    def _can_minimize_to_tray(self) -> bool:
+        return self.tray_icon is not None and QSystemTrayIcon.isSystemTrayAvailable()
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self.restore_from_tray()
+
+    def restore_from_tray(self) -> None:
+        state = self.windowState()
+        if state & Qt.WindowState.WindowMinimized:
+            self.setWindowState((state & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive)
+        if self.isMaximized():
+            self.showMaximized()
+        else:
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def start_instance_server(self, server_name: str = SINGLE_INSTANCE_KEY) -> bool:
+        self._stop_instance_server()
+        server = QLocalServer(self)
+        server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+        if not server.listen(server_name):
+            QLocalServer.removeServer(server_name)
+            if not server.listen(server_name):
+                server.deleteLater()
+                return False
+        server.newConnection.connect(self._on_instance_connection)
+        self._instance_server = server
+        return True
+
+    def _on_instance_connection(self) -> None:
+        if self._instance_server is None:
+            return
+        while self._instance_server.hasPendingConnections():
+            sock = self._instance_server.nextPendingConnection()
+            if sock is None:
+                continue
+            sock.waitForReadyRead(200)
+            data = bytes(sock.readAll())
+            sock.disconnectFromServer()
+            sock.deleteLater()
+            if not data or b"SHOW" in data:
+                self.restore_from_tray()
+
+    def _stop_instance_server(self) -> None:
+        srv = self._instance_server
+        self._instance_server = None
+        if srv is not None:
+            try:
+                srv.newConnection.disconnect(self._on_instance_connection)
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                srv.close()
+                srv.deleteLater()
+            except RuntimeError:
+                pass
+
+    def _cleanup_tray(self) -> None:
+        self._stop_instance_server()
+        if self._about_to_quit_connected:
+            self._about_to_quit_connected = False
+            qapp = QApplication.instance()
+            if qapp is not None:
+                try:
+                    qapp.aboutToQuit.disconnect(self._cleanup_tray)
+                except (RuntimeError, TypeError):
+                    pass
+        tray = self.tray_icon
+        self.tray_icon = None
+        if tray is not None:
+            try:
+                tray.activated.disconnect(self._on_tray_activated)
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                tray.hide()
+                tray.setContextMenu(None)
+                tray.deleteLater()
+            except RuntimeError:
+                pass
+        menu = self.tray_menu
+        self.tray_menu = None
+        if menu is not None:
+            try:
+                menu.deleteLater()
+            except RuntimeError:
+                pass
+
     def quit_app(self) -> None:
+        self._force_quit = True
         self.stop.set()
-        if self.manage_win is not None:
-            self.manage_win.close()
-        if self.log_win is not None:
-            self.log_win.close()
-        if self.single_result_win is not None:
-            self.single_result_win.close()
+        self._release_execution_lock()
+        for win in (self.manage_win, self.schedule_win, self.log_win, self.single_result_win):
+            if win is not None:
+                win.close()
+        self._cleanup_tray()
         self.close()
+        qapp = QApplication.instance()
+        if qapp is not None:
+            qapp.quit()
 
     def closeEvent(self, event) -> None:
+        if not self._force_quit and self._can_minimize_to_tray():
+            event.ignore()
+            if self.tray_icon is not None and not self.tray_icon.isVisible():
+                self.tray_icon.show()
+            self.hide()
+            if not self._tray_notified and "unittest" not in sys.modules and self.tray_icon is not None:
+                self._tray_notified = True
+                self.tray_icon.showMessage(
+                    "항공운임 조회 (SABRE VER.)",
+                    "프로그램이 시스템 트레이에서 계속 실행 중입니다.\n아이콘을 클릭하면 창을 다시 열 수 있습니다.",
+                    QSystemTrayIcon.MessageIcon.Information,
+                    2500,
+                )
+            return
         self.stop.set()
-        if self.manage_win is not None and self.manage_win.isVisible():
-            self.manage_win.close()
-        if self.log_win is not None and self.log_win.isVisible():
-            self.log_win.close()
-        if self.single_result_win is not None and self.single_result_win.isVisible():
-            self.single_result_win.close()
+        self._release_execution_lock()
+        for win in (self.manage_win, self.schedule_win, self.log_win, self.single_result_win):
+            if win is not None and win.isVisible():
+                win.close()
+        self._cleanup_tray()
         event.accept()
 
     def refresh_jobs(self) -> None:
@@ -724,11 +963,112 @@ class App(QMainWindow):
         any_vis_checked = any(cb.isChecked() for _, cb, _, _ in self.job_entries if not cb.isHidden())
         self.all_toggle_btn.setText("전체 해제" if any_vis_checked else "전체 선택")
 
+    def _sync_schedules_with_routes(self, backend: sched.TaskSchedulerBackend | None = None) -> dict | None:
+        schedules_path = ROUTES_PATH.parent / "sabre-schedules.json"
+        if not schedules_path.exists():
+            return None
+        current = sched.load_schedules(schedules_path)
+        updated, diff = sched.sync_routes_into_schedules(self.routes, current)
+        if not diff.get("changed"):
+            return diff
+        be = backend or sched.TaskSchedulerBackend()
+        spec = sched.resolve_runner_spec(schedules_path.parent, task_folder=be.task_folder)
+        res = sched.save_and_sync_schedules(updated, schedules_path=schedules_path, backend=be, runner_spec=spec)
+        if res.get("ok"):
+            parts = []
+            if diff["added"]:
+                parts.append("추가 편입 " + ", ".join(
+                    f"{x['group']}→{sched.DAY_BY_ID[x['day']]['short_ko']}" for x in diff["added"]
+                ))
+            if diff["removed"]:
+                parts.append("삭제 정리 " + ", ".join(x["group"] for x in diff["removed"]))
+            self.log("주간 예약 자동 반영: " + " / ".join(parts))
+        else:
+            self.log(f"주간 예약 자동 반영 실패: {res.get('error', '')}")
+        return diff
+
+    def push_route_undo(self, label: str, before_routes: list[dict] | None = None) -> None:
+        snap = deepcopy(self.routes if before_routes is None else before_routes)
+        self._route_undo_stack.append((str(label or "노선 변경"), snap))
+        if len(self._route_undo_stack) > 50:
+            del self._route_undo_stack[0]
+
+    def can_undo_routes(self) -> bool:
+        return bool(self._route_undo_stack)
+
+    def peek_route_undo_label(self) -> str:
+        return self._route_undo_stack[-1][0] if self._route_undo_stack else ""
+
+    def undo_routes(self) -> str | None:
+        if not self._route_undo_stack:
+            return None
+        label, snap = self._route_undo_stack.pop()
+        self.routes = deepcopy(snap)
+        self.save_routes_and_refresh()
+        self.log(f"노선 되돌리기 완료: {label} ({len(self.routes)}개 노선)")
+        return label
+
     def save_routes_and_refresh(self) -> None:
         self._save_routes_file()
+        diff = self._sync_schedules_with_routes()
         if self.manage_win is not None and self.manage_win.isVisible():
             self.manage_win.refresh_table()
+        if self.schedule_win is not None and self.schedule_win.isVisible():
+            if diff and diff.get("changed"):
+                self.schedule_win.reload_all()
+            else:
+                self.schedule_win.refresh_routes()
         self.refresh_jobs()
+
+    def _logs_dir(self) -> Path:
+        return Path(CONFIG_PATH).parent / "logs"
+
+    def _acquire_execution_lock(self) -> bool:
+        if self._exec_lock is not None:
+            return True
+        logs_dir = self._logs_dir()
+        lock = c.try_acquire_execution_lock(logs_dir, source="gui")
+        if lock is None:
+            owner = c.read_execution_owner(logs_dir) or {}
+            src = owner.get("source") or "다른 조회"
+            pid = owner.get("pid") or "?"
+            QMessageBox.warning(
+                self,
+                "중복 실행 방지",
+                f"이미 다른 조회 작업이 실행 중입니다.\n(실행 주체: {src}, PID: {pid})\n\n완료 후 다시 시도해 주세요.",
+            )
+            return False
+        lock_p = logs_dir / "batch.lock"
+        if lock_p.exists():
+            try:
+                bdata = json.loads(lock_p.read_text(encoding="utf-8"))
+                bpid = int(bdata.get("pid") or 0)
+                is_kernel = bool(bdata.get("kernelLock"))
+            except (OSError, ValueError):
+                bpid, is_kernel = 0, False
+            if not is_kernel:
+                if bpid > 0 and c.pid_alive(bpid):
+                    lock.release()
+                    QMessageBox.warning(
+                        self,
+                        "중복 실행 방지",
+                        f"기존 CLI 조회가 실행 중입니다 (PID: {bpid}). 완료 후 다시 시도해 주세요.",
+                    )
+                    return False
+                lock.release()
+                QMessageBox.warning(
+                    self,
+                    "잠금 확인 필요",
+                    "이전 구버전/비정상 종료 잠금(logs/batch.lock)이 남아 있습니다.\n실행 중인 조회가 없음을 확인한 뒤 수동 정리해 주세요.",
+                )
+                return False
+        self._exec_lock = lock
+        return True
+
+    def _release_execution_lock(self) -> None:
+        if self._exec_lock is not None:
+            self._exec_lock.release()
+            self._exec_lock = None
 
     def load_cfg(self) -> dict:
         cfg = read_config(CONFIG_PATH)
@@ -781,6 +1121,7 @@ class App(QMainWindow):
         except ValueError:
             QMessageBox.critical(self, "날짜 오류", "날짜는 YYYY-MM-DD 형식으로 입력하세요.")
             return
+        self._run_include_baggage = self.baggage_chk.isChecked()
         if self.single_date_chk.isChecked():
             if end is None:
                 QMessageBox.warning(self, "날짜 확인", "한국도착일을 YYYY-MM-DD 형식으로 입력하세요.")
@@ -806,6 +1147,8 @@ class App(QMainWindow):
                 if key not in seen_routes:
                     seen_routes.add(key)
                     planned.append(({**r, "pax": single_pax}, span_days, start, end))
+            if not self._acquire_execution_lock():
+                return
             self._begin_running()
             threading.Thread(target=self.single_date_worker, args=(planned, start, end, single_pax), daemon=True).start()
             return
@@ -829,6 +1172,8 @@ class App(QMainWindow):
                 return
         if self._ensure_valid_output_root() is None:
             return
+        if not self._acquire_execution_lock():
+            return
         self._begin_running()
         threading.Thread(target=self.worker, args=(planned,), daemon=True).start()
 
@@ -838,14 +1183,26 @@ class App(QMainWindow):
         self.progress.setValue(0)
         self.progress_lbl.setText("0%")
         self.stop.clear()
+        self.pause.clear()
         self._running = True
         self._refresh_run_button()
 
-    def single_date_worker(self, planned: list[tuple[dict, int, date, date]], dep_date: date, arr_date: date, pax: int = 1) -> None:
+    def single_date_worker(
+        self, planned: list[tuple[dict, int, date, date]], dep_date: date, arr_date: date,
+        pax: int = 1, include_baggage: bool | None = None,
+    ) -> None:
         cfg = self.load_cfg()
-        self.log(f"단건 일정 조회 시작: {dep_date.isoformat()} ~ {arr_date.isoformat()} ({pax}명, {len(planned)}개 편명)", (0, max(1, len(planned))))
+        use_bag = getattr(self, "_run_include_baggage", False) if include_baggage is None else include_baggage
+        bag_tag = " · 수화물포함" if use_bag else ""
+        self.log(
+            f"단건 일정 조회 시작: {dep_date.isoformat()} ~ {arr_date.isoformat()} ({pax}명{bag_tag}, {len(planned)}개 편명)",
+            (0, max(1, len(planned))),
+        )
         try:
-            records = t.run_single_date(planned, self.log, self.stop, background=True, cfg=cfg)
+            records = t.run_single_date(
+                planned, self.log, self.stop, background=True, cfg=cfg, include_baggage=use_bag,
+                pause=self.pause,
+            )
         except (t.SessionExpired, RuntimeError) as exc:
             self.log(f"중단: {exc}")
             self.single_date_done_signal.emit("단건 일정 조회 오류", f"조회 중단: {exc}")
@@ -860,11 +1217,16 @@ class App(QMainWindow):
             self.log("단건 일정 조회 정지됨")
         elif records:
             body = c.build_single_date_popup_text(records, dep_date, arr_date)
-            self.log(f"단건 일정 조회 완료 ({dep_date.isoformat()} ~ {arr_date.isoformat()}, {pax}명)")
-            self.single_date_done_signal.emit(f"최저가 확인 ({dep_date.isoformat()} ~ {arr_date.isoformat()} · {pax}명)", body)
+            self.log(f"단건 일정 조회 완료 ({dep_date.isoformat()} ~ {arr_date.isoformat()}, {pax}명{bag_tag})")
+            self.single_date_done_signal.emit(
+                f"최저가 확인 ({dep_date.isoformat()} ~ {arr_date.isoformat()} · {pax}명{bag_tag})", body
+            )
         self.run_done_signal.emit()
 
     def _show_single_date_result(self, title: str, body: str) -> None:
+        self._last_single_result = (title, body)
+        if self.log_win is not None:
+            self.log_win.set_replay_enabled(True)
         if self.single_result_win is not None:
             self.single_result_win.close()
         self.single_result_win = SingleDateResultDialog(self, title, body)
@@ -872,23 +1234,33 @@ class App(QMainWindow):
         self.single_result_win.raise_()
         self.single_result_win.activateWindow()
 
-    def worker(self, planned: list[tuple[dict, int, date, date]]) -> None:
+    def reopen_last_single_result(self) -> None:
+        if self._last_single_result is None:
+            return
+        self._show_single_date_result(*self._last_single_result)
+
+    def worker(self, planned: list[tuple[dict, int, date, date]], include_baggage: bool | None = None) -> None:
         done, failed, today = [], [], date.today()
         cfg = self.load_cfg()
         out_root = cfg.get("outputRoot")
+        use_bag = getattr(self, "_run_include_baggage", False) if include_baggage is None else include_baggage
         # 같은 노선그룹끼리 묶어 순차 실행하고 그룹 완료 즉시 최저가 통합 엑셀을 생성한다.
         by_group: dict[str, list[tuple[dict, int, date, date]]] = {}
         for item in planned:
             by_group.setdefault(c.route_group(item[0]), []).append(item)
         total_days = max(1, sum((end - job_start).days + 1 for _, _, job_start, end in planned))
         done_days = 0
-        self.log(f"전체 조회 시작: {len(planned)}개 항목 / 총 {total_days}일", (0, total_days))
+        bag_tag = " · 수화물포함" if use_bag else ""
+        self.log(f"전체 조회 시작: {len(planned)}개 항목 / 총 {total_days}일{bag_tag}", (0, total_days))
         aborted = False
         seq = 0
         for grp, grp_items in by_group.items():
             is_multi = len(grp_items) >= 2
             grp_done: list[tuple[dict, int, Path]] = []
             for route, days, job_start, end in grp_items:
+                if t.wait_for_resume(self.stop, self.pause):
+                    aborted = True
+                    break
                 seq += 1
                 day_cnt = (end - job_start).days + 1
                 name = f"{c.route_region(route)} {c.flight_pair_label(route)} +{days}"
@@ -903,7 +1275,11 @@ class App(QMainWindow):
                 self.log(f"시작: {name} ({job_start} ~ {end})")
                 job_out = c.temp_job_path(route, days, job_start, today, seq=seq, root=out_root) if is_multi else None
                 try:
-                    path = t.run_job(route, days, job_start, end, today, job_log, self.stop, background=True, cfg=cfg, out_path=job_out)
+                    path = t.run_job(
+                        route, days, job_start, end, today, job_log, self.stop,
+                        background=True, cfg=cfg, out_path=job_out, include_baggage=use_bag,
+                        pause=self.pause,
+                    )
                 except (t.SessionExpired, RuntimeError) as exc:
                     failed.append(f"{name}: {exc}")
                     self.log(f"중단: {exc}")
@@ -946,6 +1322,8 @@ class App(QMainWindow):
 
     def reset_buttons(self) -> None:
         self._running = False
+        self.pause.clear()
+        self._release_execution_lock()
         self._refresh_run_button()
 
     def log(self, msg: str, progress=None) -> None:
@@ -969,11 +1347,18 @@ class App(QMainWindow):
 
     def open_log_window(self) -> None:
         if self.log_win is not None and self.log_win.isVisible():
+            self.log_win.set_replay_enabled(self._last_single_result is not None)
             self.log_win.showNormal()
             self.log_win.raise_()
             self.log_win.activateWindow()
             return
-        self.log_win = LogWindow(self, self.log_lines, self._clear_logs)
+        self.log_win = LogWindow(
+            self,
+            self.log_lines,
+            self._clear_logs,
+            on_replay=self.reopen_last_single_result,
+            replay_enabled=self._last_single_result is not None,
+        )
         self.log_win.show()
 
     def _clear_logs(self) -> None:
@@ -982,21 +1367,36 @@ class App(QMainWindow):
             self.log_win.text_box.clear()
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if "--run-schedule" in args:
+        idx = args.index("--run-schedule")
+        if idx + 1 >= len(args) or not args[idx + 1].strip():
+            return 1
+        try:
+            code, _payload = sched.run_scheduled_day(args[idx + 1], trigger="task_scheduler")
+            return int(code)
+        except Exception:
+            return 1
+
     if os.name == "nt":
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("NaeilTour.SabreAutoLookup")
         except Exception:
             pass
     app = QApplication(sys.argv)
+    if notify_existing_instance():
+        return 0
+    app.setQuitOnLastWindowClosed(not QSystemTrayIcon.isSystemTrayAvailable())
     apply_theme(app)
     icon = load_app_icon()
     if not icon.isNull():
         app.setWindowIcon(icon)
     win = App()
+    win.start_instance_server()
     win.show()
-    sys.exit(app.exec())
+    return int(app.exec())
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+from copy import deepcopy
 from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -64,6 +65,13 @@ class InlineLineEdit(QLineEdit):
             self._on_cancel()
             event.accept()
             return
+        if event.matches(QKeySequence.StandardKey.Undo):
+            if self.isUndoAvailable():
+                super().keyPressEvent(event)
+            else:
+                self._on_cancel()
+            event.accept()
+            return
         super().keyPressEvent(event)
 
 
@@ -123,6 +131,9 @@ class ManageWindow(QDialog):
         self.close_sc = QShortcut(QKeySequence("Ctrl+Q"), self)
         self.close_sc.setContext(Qt.ShortcutContext.WindowShortcut)
         self.close_sc.activated.connect(self.close)
+        self.undo_sc = QShortcut(QKeySequence("Ctrl+Z"), self)
+        self.undo_sc.setContext(Qt.ShortcutContext.WindowShortcut)
+        self.undo_sc.activated.connect(self.on_undo_shortcut)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 14, 14, 14)
@@ -136,10 +147,16 @@ class ManageWindow(QDialog):
         self.search_edit.setPlaceholderText("노선그룹, 출발/도착지, 항공사, 출·귀국편 검색")
         self.search_edit.setFixedWidth(320)
         self.search_edit.textChanged.connect(self.refresh_table)
+        self.undo_btn = QPushButton("↩ 되돌리기 (Ctrl+Z)")
+        self.undo_btn.setObjectName("SmallBtn")
+        self.undo_btn.setEnabled(False)
+        self.undo_btn.setToolTip("되돌릴 노선 변경 이력이 없습니다. (Ctrl+Z)")
+        self.undo_btn.clicked.connect(self.undo_routes)
         self.count_lbl = QLabel()
         self.count_lbl.setObjectName("SummaryPill")
         top.addWidget(search_lbl)
         top.addWidget(self.search_edit)
+        top.addWidget(self.undo_btn)
         top.addStretch()
         top.addWidget(self.count_lbl)
         lay.addLayout(top)
@@ -219,9 +236,14 @@ class ManageWindow(QDialog):
         lay.addLayout(btns)
 
         self.refresh_table()
+        self.search_edit.installEventFilter(self)
+        self.table.setFocus()
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
-        if obj is self.table.viewport():
+        table = getattr(self, "table", None)
+        blank_zone = getattr(self, "blank_zone", None)
+        search_edit = getattr(self, "search_edit", None)
+        if table is not None and obj is table.viewport():
             etype = event.type()
             if etype == QEvent.Type.MouseButtonPress:
                 pos = event.position().toPoint()
@@ -254,7 +276,7 @@ class ManageWindow(QDialog):
                 if real_row >= 0:
                     self.start_row_edit(real_row, focus_col=max(0, real_col))
                     return True
-        elif obj is self.blank_zone:
+        elif blank_zone is not None and obj is blank_zone:
             etype = event.type()
             if etype == QEvent.Type.MouseButtonPress:
                 if self.edit_state and not self.commit_row_edit():
@@ -265,6 +287,15 @@ class ManageWindow(QDialog):
                 sb = self.table.verticalScrollBar()
                 sb.setValue(sb.value() - int(event.angleDelta().y() * 0.6))
                 return True
+        elif search_edit is not None and obj is search_edit:
+            if event.type() == QEvent.Type.ShortcutOverride:
+                if event.matches(QKeySequence.StandardKey.Undo) and not self.search_edit.isUndoAvailable():
+                    event.accept()
+                    return True
+            elif event.type() == QEvent.Type.KeyPress:
+                if event.matches(QKeySequence.StandardKey.Undo) and not self.search_edit.isUndoAvailable():
+                    self.undo_routes()
+                    return True
         return super().eventFilter(obj, event)
 
     def _row_route_index(self, row: int) -> int | None:
@@ -320,6 +351,35 @@ class ManageWindow(QDialog):
         self._apply_group_spans()
         total = len(self.app.routes)
         self.count_lbl.setText(f"검색 {shown} / {total}개" if query.strip() else f"총 {total}개")
+        self._refresh_undo_btn()
+
+    def _refresh_undo_btn(self) -> None:
+        can_undo = self.app.can_undo_routes()
+        self.undo_btn.setEnabled(can_undo)
+        if can_undo:
+            lbl = self.app.peek_route_undo_label()
+            self.undo_btn.setToolTip(f"최근 작업 되돌리기: {lbl} (Ctrl+Z)")
+        else:
+            self.undo_btn.setToolTip("되돌릴 노선 변경 이력이 없습니다. (Ctrl+Z)")
+
+    def on_undo_shortcut(self) -> None:
+        if self.edit_state:
+            fw = QApplication.focusWidget()
+            if isinstance(fw, InlineLineEdit) and fw.isUndoAvailable():
+                fw.undo()
+                return
+            self.cancel_row_edit()
+            return
+        self.undo_routes()
+
+    def undo_routes(self) -> bool:
+        if self.edit_state:
+            self.cancel_row_edit()
+        lbl = self.app.undo_routes()
+        if lbl is None:
+            return False
+        self.probe_status_lbl.setText(f"되돌리기 완료: {lbl}")
+        return True
 
     def _apply_group_spans(self) -> None:
         self.table.clearSpans()
@@ -535,6 +595,7 @@ class ManageWindow(QDialog):
                 edited[key_id] = norm
             else:
                 added.append(norm)
+        before = deepcopy(self.app.routes)
         for idx, route in edited.items():
             self.app.routes[idx] = route
         if added:
@@ -543,6 +604,8 @@ class ManageWindow(QDialog):
                 self.search_edit.blockSignals(True)
                 self.search_edit.setText("")
                 self.search_edit.blockSignals(False)
+        if self.app.routes != before:
+            self.app.push_route_undo("붙여넣기", before)
         self.app.save_routes_and_refresh()
         if 0 <= anchor_r < self.table.rowCount() and 0 <= anchor_c < len(MANAGE_COLS):
             self.table.setCurrentCell(anchor_r, anchor_c)
@@ -562,6 +625,9 @@ class ManageWindow(QDialog):
         else:
             menu.addAction("노선 추가", self.add_route_row)
             menu.addAction("붙여넣기로 노선 추가", lambda: self.paste_to_selected_cells(force_append=True))
+        menu.addSeparator()
+        undo_act = menu.addAction("되돌리기 (Ctrl+Z)", self.undo_routes)
+        undo_act.setEnabled(self.app.can_undo_routes())
         return menu
 
     def on_context_menu(self, pos: QPoint) -> None:
@@ -685,12 +751,15 @@ class ManageWindow(QDialog):
             return False
         self.cancel_row_edit()
         if index is None:
+            self.app.push_route_undo("노선 추가")
             self.app.routes.append(route)
             if self.search_edit.text().strip() and not matches_route_query(route, self.search_edit.text()):
                 self.search_edit.blockSignals(True)
                 self.search_edit.setText("")
                 self.search_edit.blockSignals(False)
         else:
+            if self.app.routes[index] != route:
+                self.app.push_route_undo("노선 수정")
             self.app.routes[index] = route
         self.app.save_routes_and_refresh()
         return True
@@ -705,6 +774,7 @@ class ManageWindow(QDialog):
             return
         src = self.app.routes[idx]
         new_idx = idx + 1
+        self.app.push_route_undo("노선 복사")
         self.app.routes.insert(new_idx, {**src, "days": list(src["days"])})
         self.app.save_routes_and_refresh()
         for r in range(self.table.rowCount()):
@@ -723,6 +793,7 @@ class ManageWindow(QDialog):
             return
         ans = QMessageBox.question(self, "삭제", "선택한 노선을 삭제할까요?")
         if ans == QMessageBox.StandardButton.Yes:
+            self.app.push_route_undo("노선 삭제")
             del self.app.routes[idx]
             self.app.save_routes_and_refresh()
 
@@ -758,6 +829,8 @@ class ManageWindow(QDialog):
         )
         if ans != QMessageBox.StandardButton.Yes:
             return
+        if self.app.routes != routes:
+            self.app.push_route_undo("CSV 불러오기")
         self.app.routes = routes
         self.app.save_routes_and_refresh()
         QMessageBox.information(self, "완료", f"{len(routes)}개 노선을 반영했습니다.")
@@ -838,9 +911,12 @@ class ManageWindow(QDialog):
         self.probe_status_lbl.setText(f"탐색 완료 ({len(results)}건)")
         dlg = EndDatePreviewDialog(self, results)
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selected_updates:
+            before = deepcopy(self.app.routes)
             for idx, new_end in dlg.selected_updates.items():
                 if 0 <= idx < len(self.app.routes):
                     self.app.routes[idx]["endDate"] = new_end
+            if self.app.routes != before:
+                self.app.push_route_undo("최종 조회일 업데이트", before)
             self.app.save_routes_and_refresh()
             msg = f"최종 조회일 {len(dlg.selected_updates)}건 반영 완료"
             self.probe_status_lbl.setText(msg)

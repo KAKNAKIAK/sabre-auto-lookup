@@ -15,7 +15,7 @@ APP_NAME = "항공운임 조회 (SABRE VER.)"
 APP_EXE_NAME = "항공운임 조회 (SABRE VER.).exe"
 APP_DIR_NAME = "SabreAutoLookup"
 DEFAULT_INSTALL_DIR = Path(os.environ.get("LOCALAPPDATA", r"C:\Users\Public")) / APP_DIR_NAME
-PRESERVE_IF_EXISTS = {"sabre-routes.json", "sabre-config.json"}
+PRESERVE_IF_EXISTS = {"sabre-routes.json", "sabre-config.json", "sabre-schedules.json"}
 
 
 def get_resource_path(relative_path: str) -> Path:

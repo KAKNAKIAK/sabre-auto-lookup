@@ -70,6 +70,87 @@ VALIDATING CARRIER - CA
 
 
 class CoreTest(unittest.TestCase):
+    def test_pause_wait_resumes_and_stop_interrupts(self):
+        import threading
+
+        for should_stop in (False, True):
+            with self.subTest(stop=should_stop):
+                pause, stop, finished = threading.Event(), threading.Event(), threading.Event()
+                pause.set()
+                result = []
+
+                def wait():
+                    result.append(t.wait_for_resume(stop, pause))
+                    finished.set()
+
+                worker = threading.Thread(target=wait, daemon=True)
+                worker.start()
+                try:
+                    self.assertFalse(finished.wait(0.05))
+                    if should_stop:
+                        stop.set()
+                    else:
+                        pause.clear()
+                    self.assertTrue(finished.wait(1))
+                    self.assertEqual(result, [should_stop])
+                finally:
+                    stop.set()
+                    worker.join(1)
+        self.assertFalse(t.wait_for_resume(threading.Event()))
+
+    def test_pause_boundaries_and_stopped_job_cleanup(self):
+        import threading
+        from unittest.mock import Mock, patch
+
+        route = c.normalize_route({"origin": "ICN", "destination": "DAD", "airline": "KE",
+                                   "depFlight": "KE457", "retFlight": "KE458", "days": "2"})
+        first, last = date(2026, 12, 1), date(2026, 12, 2)
+        for mode in ("dates", "retry", "single"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                stop, pause = threading.Event(), threading.Event()
+                term = Mock()
+                calls = []
+
+                def query(*args, **kwargs):
+                    calls.append(args)
+                    pause.set()
+                    return (100000, None) if mode == "single" else c.ERR if mode == "retry" else 100000
+
+                # Use the real wait implementation inside the boundary probe.
+                real_wait = t.wait_for_resume
+
+                def probe(stop_event, pause_event):
+                    self.assertIs(stop_event, stop)
+                    self.assertIs(pause_event, pause)
+                    if calls:
+                        self.assertTrue(pause.is_set())
+                        stop.set()
+                    return real_wait(stop, pause)
+
+                path = Path(tmp) / "partial.xlsx"
+                with patch.object(t, "_connect_or_relogin", return_value=term), \
+                     patch.object(t, "wait_for_resume", side_effect=probe) as wait, \
+                     patch.object(t, "query_date", side_effect=query), \
+                     patch.object(t, "query_by_korea_dates", side_effect=query):
+                    if mode == "single":
+                        records = t.run_single_date([(route, 2, first, last)] * 2, lambda *a: None,
+                                                    stop, pause=pause)
+                        self.assertEqual(len(records), 1)
+                    else:
+                        result = t.run_job(route, 2, first, first if mode == "retry" else last,
+                                           first, lambda *a: None, stop, out_path=path, pause=pause)
+                        self.assertIsNone(result)
+                        import openpyxl
+                        wb = openpyxl.load_workbook(path, read_only=True)
+                        try:
+                            self.assertEqual(wb.active["B2"].value, c.SOLD if mode == "retry" else 100000)
+                        finally:
+                            wb.close()
+                    self.assertEqual(len(calls), 1)
+                    self.assertEqual(wait.call_count, 2)
+                    term.cmd.assert_called_once_with("I")
+                    term.close.assert_called_once()
+
     def test_date_and_flight(self):
         self.assertEqual(c.ddmmm(date(2026, 12, 1)), "01DEC")
         self.assertEqual(c.flight_no("CA 440", "CA"), 440)
@@ -565,15 +646,19 @@ class CoreTest(unittest.TestCase):
         qt_app = QApplication.instance() or QApplication([])
         with tempfile.TemporaryDirectory() as tmp:
             routes_path = Path(tmp) / "sabre-routes.json"
+            config_path = Path(tmp) / "sabre-config.json"
             c.save_routes(routes_path, routes)
             orig_path = app_mod.ROUTES_PATH
+            orig_cfg_path = app_mod.CONFIG_PATH
             app_mod.ROUTES_PATH = routes_path
+            app_mod.CONFIG_PATH = config_path
             gui = app_mod.App()
             try:
                 fn(gui, Path(tmp), routes_path, qt_app)
             finally:
                 app_mod.ROUTES_PATH = orig_path
-                gui.close()
+                app_mod.CONFIG_PATH = orig_cfg_path
+                gui.quit_app()
                 qt_app.processEvents()
 
     def test_manage_window_inline_edit_merge_copy_paste(self):
@@ -639,10 +724,10 @@ class CoreTest(unittest.TestCase):
             self.assertEqual(mgr.table.rowSpan(0, 0), 1)
             mgr.cancel_row_edit()
             self.assertEqual(mgr.table.rowSpan(0, 0), 2)
-            self.assertEqual([a.text() for a in mgr.build_context_menu(-1).actions()], ["노선 추가", "붙여넣기로 노선 추가"])
+            self.assertEqual([a.text() for a in mgr.build_context_menu(-1).actions()], ["노선 추가", "붙여넣기로 노선 추가", "", "되돌리기 (Ctrl+Z)"])
             self.assertEqual(mgr.blank_zone.height(), 52)
             self.assertEqual(mgr.table.verticalScrollMode(), mgr.table.ScrollMode.ScrollPerPixel)
-            self.assertEqual([a.text() for a in mgr.build_context_menu(0).actions()], ["노선 복사", "노선 삭제", "최종 조회일 업데이트"])
+            self.assertEqual([a.text() for a in mgr.build_context_menu(0).actions()], ["노선 복사", "노선 삭제", "최종 조회일 업데이트", "", "되돌리기 (Ctrl+Z)"])
             self.assertEqual(mgr.table.currentRow(), 0)
             warned = []
             orig_warn = QMessageBox.warning
@@ -780,6 +865,96 @@ class CoreTest(unittest.TestCase):
 
         self._run_with_gui(seed, body)
 
+    def test_manage_window_undo_and_cli_undo_routes(self):
+        seed = [c.normalize_route({
+            "routeGroup": "ICN-TAO", "origin": "ICN", "destination": "TAO", "airline": "KE",
+            "depFlight": "KE843", "retFlight": "KE844", "days": "2", "endDate": "2027-10-31",
+        })]
+
+        def body(gui, tmp, rp, qt_app):
+            from PySide6.QtCore import QEvent, Qt
+            from PySide6.QtGui import QKeyEvent
+            from PySide6.QtWidgets import QMessageBox
+
+            gui.open_manage_window()
+            mgr = gui.manage_win
+            mgr.show()
+            qt_app.processEvents()
+
+            self.assertEqual(mgr.undo_sc.key().toString(), "Ctrl+Z")
+            self.assertFalse(mgr.undo_btn.isEnabled())
+
+            # 1) 노선 복사
+            mgr.table.setCurrentCell(0, 0)
+            mgr.copy_route_row()
+            self.assertEqual(len(gui.routes), 2)
+            self.assertTrue(mgr.undo_btn.isEnabled())
+
+            # 2) 인라인 수정
+            mgr.start_row_edit(0, focus_col=0)
+            mgr.edit_state["widgets"]["airline"].setText("CA")
+            self.assertTrue(mgr.commit_row_edit())
+            self.assertEqual(gui.routes[0]["airline"], "CA")
+
+            # 3) 셀 붙여넣기
+            mgr.table.clearSelection()
+            mgr.table.setCurrentCell(0, app_mod.MANAGE_COLS.index("endDate"))
+            self.assertTrue(mgr.paste_to_selected_cells("2027-12-31"))
+            self.assertEqual(gui.routes[0]["endDate"], "2027-12-31")
+
+            # 4) 노선 삭제
+            orig_q = QMessageBox.question
+            QMessageBox.question = staticmethod(lambda *a, **kw: QMessageBox.StandardButton.Yes)
+            try:
+                mgr.table.setCurrentCell(0, 0)
+                mgr.delete_route_row()
+            finally:
+                QMessageBox.question = orig_q
+            self.assertEqual(len(gui.routes), 1)
+
+            # 되돌리기 버튼으로 삭제 복구
+            mgr.undo_btn.click()
+            self.assertEqual(len(gui.routes), 2)
+            self.assertEqual(gui.routes[0]["endDate"], "2027-12-31")
+
+            # 검색창 포커스(텍스트 undo 없음)에서도 Ctrl+Z로 붙여넣기 되돌리기
+            mgr.search_edit.setFocus()
+            ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+            self.assertTrue(mgr.eventFilter(mgr.search_edit, ev))
+            self.assertEqual(gui.routes[0]["endDate"], "2027-10-31")
+
+            # 단축키 핸들러로 수정·복사 순차 되돌리기 -> 초기 상태 복원
+            mgr.on_undo_shortcut()
+            self.assertEqual(gui.routes[0]["airline"], "KE")
+            mgr.on_undo_shortcut()
+            self.assertEqual(len(gui.routes), 1)
+            self.assertFalse(mgr.undo_btn.isEnabled())
+            mgr.close()
+
+            # CLI --undo-routes로 직전 파일 백업 복원 검증
+            cli_rp = tmp / "cli_routes.json"
+            c.save_routes(cli_rp, seed, backup_dir=tmp / "backups")
+            modified = seed + [c.normalize_route({
+                "routeGroup": "ICN-DAD", "origin": "ICN", "destination": "DAD", "airline": "KE",
+                "depFlight": "KE457", "retFlight": "KE458", "days": "3", "endDate": "2027-11-30",
+            })]
+            c.save_routes(cli_rp, modified, backup_dir=tmp / "backups")
+            self.assertEqual(len(c.load_routes(cli_rp)), 2)
+
+            import io
+            import json
+            from contextlib import redirect_stdout
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = cli.main(["--undo-routes", "--routes", str(cli_rp)])
+            self.assertEqual(code, 0)
+            res = json.loads(buf.getvalue())
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["routeCount"], 1)
+            self.assertEqual(len(c.load_routes(cli_rp)), 1)
+
+        self._run_with_gui(seed, body)
+
     def test_main_window_cards_search_and_menus(self):
         seed = [c.normalize_route({"origin": "ICN", "destination": "DAD", "airline": "KE",
                                    "depFlight": "KE457", "retFlight": "KE458", "days": "2,3", "endDate": "2027-10-31"})]
@@ -811,12 +986,14 @@ class CoreTest(unittest.TestCase):
             app_mod.toggle_window_maximize(gui)
             self.assertFalse(gui.isMaximized())
             self.assertEqual([a.text() for a in gui.menuBar().actions()], ["파일", "설정", "도움말"])
+            self.assertEqual((gui.schedule_action.text(), gui.schedule_action.shortcut().toString()), ("주간 예약 실행 편성", "Ctrl+T"))
             self.assertEqual((gui.max_action.text(), gui.max_action.shortcut().toString()), ("최대화", "Alt+Enter"))
             self.assertEqual((gui.quit_action.text(), gui.quit_action.shortcut().toString()), ("끝내기", "Ctrl+Q"))
-            self.assertEqual([a.text() for a in gui.settings_menu.actions()], ["로그인 정보", "엑셀 저장 경로", "조회 노선 관리", "노선 백업 관리"])
+            settings_items = [a for a in gui.settings_menu.actions() if not a.isSeparator()]
+            self.assertEqual([a.text() for a in settings_items], ["로그인 정보", "엑셀 저장 경로", "조회 노선 관리", "노선 백업 관리", "주간 예약 실행 편성"])
             self.assertEqual(
-                [a.shortcut().toString() for a in gui.settings_menu.actions()],
-                ["Ctrl+L", "Ctrl+E", "Ctrl+R", "Ctrl+B"],
+                [a.shortcut().toString() for a in settings_items],
+                ["Ctrl+L", "Ctrl+E", "Ctrl+R", "Ctrl+B", "Ctrl+T"],
             )
             dlg = app_mod.LoginDialog(gui, saved_cfg={"agentId": "4028", "password": "secret", "pcc": "R4D8", "remember": True}, submit_label="저장")
             self.assertIn("4**8", dlg.saved_summary_text)
@@ -916,13 +1093,33 @@ class CoreTest(unittest.TestCase):
                         break
                     time.sleep(0.02)
                 self.assertEqual((len(captured_single), captured_single[0][3], captured_single[0][0][0][0]["pax"]), (1, 2, 2))
-                # 실행 중에는 단일 버튼이 '■ 정지'(DangerBtn)로 전환되고 클릭 시 stop 설정, 완료 시 복원
-                self.assertEqual((gui.run_btn.text(), gui.run_btn.objectName()), ("■ 정지", "DangerBtn"))
+                self.assertEqual((gui.run_btn.text(), gui.run_btn.objectName()), ("Ⅱ 일시정지", "PrimaryBtn"))
+                self.assertEqual(gui.stop_btn.text(), "")
+                self.assertEqual((gui.stop_btn.width(), gui.stop_btn.height()), (28, 28))
+                self.assertEqual(gui.stop_btn.accessibleName(), "조회 정지")
+                self.assertTrue(gui.stop_btn.isEnabled())
                 gui.on_run_button_click()
+                self.assertTrue(gui.pause.is_set())
+                self.assertFalse(gui.stop.is_set())
+                self.assertEqual(gui.run_btn.text(), "▶ 이어서 조회")
+                gui.on_run_button_click()
+                self.assertFalse(gui.pause.is_set())
+                self.assertEqual(gui.run_btn.text(), "Ⅱ 일시정지")
+                gui.on_run_button_click()
+                gui.stop_btn.click()
                 self.assertTrue(gui.stop.is_set())
+                self.assertFalse(gui.pause.is_set())
                 self.assertEqual(gui.run_btn.text(), "정지 중...")
+                self.assertFalse(gui.run_btn.isEnabled())
+                self.assertFalse(gui.stop_btn.isEnabled())
                 gui.reset_buttons()
                 self.assertEqual((gui.run_btn.text(), gui.run_btn.objectName()), ("▶ 최저가 확인", "SuccessBtn"))
+                self.assertFalse(gui.stop_btn.isEnabled())
+                gui.pause.set()
+                gui._begin_running()
+                self.assertFalse(gui.stop.is_set())
+                self.assertFalse(gui.pause.is_set())
+                gui.reset_buttons()
                 gui.job_entries[0][1].setChecked(False)
             finally:
                 gui.single_date_worker = orig_sw
@@ -938,6 +1135,181 @@ class CoreTest(unittest.TestCase):
             self.assertEqual(gui.end_edit.text(), "2026-12-05")
 
         self._run_with_gui(seed, body)
+
+    def test_log_window_replay_single_date_result(self):
+        seed = [c.normalize_route({"origin": "ICN", "destination": "CXR", "airline": "VN",
+                                   "depFlight": "VN441", "retFlight": "VN440", "days": "4", "endDate": "2027-10-31"})]
+
+        def body(gui, _tmp, _rp, qt_app):
+            try:
+                gui.open_log_window()
+                qt_app.processEvents()
+                self.assertIsNotNone(gui.log_win)
+                self.assertEqual(gui.log_win.replay_btn.text(), "결과 다시보기")
+                self.assertFalse(gui.log_win.replay_btn.isEnabled())
+
+                title = "최저가 확인 (2027-02-04 ~ 2027-02-08 · 6명)"
+                result_body = "최저가: WE205 410,000원"
+                gui._show_single_date_result(title, result_body)
+                qt_app.processEvents()
+
+                self.assertEqual(gui._last_single_result, (title, result_body))
+                self.assertTrue(gui.log_win.replay_btn.isEnabled())
+                self.assertIsNotNone(gui.single_result_win)
+
+                gui.single_result_win.close()
+                qt_app.processEvents()
+                self.assertFalse(gui.single_result_win.isVisible())
+
+                gui.log_win.replay_btn.click()
+                qt_app.processEvents()
+                self.assertTrue(gui.single_result_win.isVisible())
+                self.assertEqual(gui.single_result_win.windowTitle(), title)
+                self.assertEqual(gui.single_result_win.text_box.toPlainText(), result_body)
+
+                gui.single_result_win.close()
+                gui.log_win.close()
+                qt_app.processEvents()
+
+                gui._clear_logs()
+                gui.open_log_window()
+                qt_app.processEvents()
+                self.assertTrue(gui.log_win.replay_btn.isEnabled())
+                gui.log_win.replay_btn.click()
+                qt_app.processEvents()
+                self.assertTrue(gui.single_result_win.isVisible())
+                self.assertEqual(gui.single_result_win.windowTitle(), title)
+                self.assertEqual(gui.single_result_win.text_box.toPlainText(), result_body)
+            finally:
+                if gui.single_result_win is not None:
+                    gui.single_result_win.close()
+                if gui.log_win is not None:
+                    gui.log_win.close()
+                qt_app.processEvents()
+
+        self._run_with_gui(seed, body)
+
+    def test_close_to_tray_and_ctrl_q_quit(self):
+        from unittest.mock import patch
+        from PySide6.QtGui import QCloseEvent
+        from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+
+        seed = [c.normalize_route({"origin": "ICN", "destination": "DAD", "airline": "KE",
+                                   "depFlight": "KE457", "retFlight": "KE458", "days": "2", "endDate": "2027-10-31"})]
+
+        # 1) 시스템 트레이 사용 가능 환경: X 닫기 -> 숨김(트레이 유지), 클릭/더블클릭/열기 -> 복원, Ctrl+Q / 트레이 종료 -> 완전 종료
+        with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: True)):
+            def body_tray(gui, _tmp, _rp, qt_app):
+                self.assertIsNotNone(gui.tray_icon)
+                self.assertIsNotNone(gui.tray_menu)
+                labels = [a.text() for a in gui.tray_menu.actions() if not a.isSeparator()]
+                self.assertEqual(labels, ["열기", "종료"])
+                self.assertIs(gui.tray_menu.defaultAction(), gui.tray_open_action)
+
+                gui.show()
+                qt_app.processEvents()
+                self.assertTrue(gui.isVisible())
+
+                # X 버튼 닫기 -> 이벤트 무시 + 창 숨김 + 백그라운드 작업 유지 + 트레이 아이콘 유지
+                ev = QCloseEvent()
+                gui.closeEvent(ev)
+                self.assertFalse(ev.isAccepted())
+                self.assertFalse(gui.isVisible())
+                self.assertFalse(gui.stop.is_set())
+                self.assertIsNotNone(gui.tray_icon)
+
+                # 트레이 싱글 클릭 -> 복원
+                gui._on_tray_activated(QSystemTrayIcon.ActivationReason.Trigger)
+                qt_app.processEvents()
+                self.assertTrue(gui.isVisible())
+
+                # 다시 X 숨김 후 더블 클릭 -> 복원
+                ev2 = QCloseEvent()
+                gui.closeEvent(ev2)
+                self.assertFalse(gui.isVisible())
+                gui._on_tray_activated(QSystemTrayIcon.ActivationReason.DoubleClick)
+                qt_app.processEvents()
+                self.assertTrue(gui.isVisible())
+
+                # 다시 X 숨김 후 우클릭 메뉴 "열기" -> 복원
+                ev3 = QCloseEvent()
+                gui.closeEvent(ev3)
+                self.assertFalse(gui.isVisible())
+                gui.tray_open_action.trigger()
+                qt_app.processEvents()
+                self.assertTrue(gui.isVisible())
+
+                # Ctrl+Q (파일 > 끝내기) -> 완전 종료 및 트레이 아이콘 정리
+                tray_ref = gui.tray_icon
+                hide_calls = []
+                orig_hide = tray_ref.hide
+                tray_ref.hide = lambda: (hide_calls.append(True), orig_hide())[1]
+                quit_calls = []
+                with patch.object(QApplication, "quit", staticmethod(lambda: quit_calls.append(True))):
+                    gui.quit_action.trigger()
+                    qt_app.processEvents()
+                self.assertTrue(gui._force_quit)
+                self.assertTrue(gui.stop.is_set())
+                self.assertIsNone(gui.tray_icon)
+                self.assertIsNone(gui.tray_menu)
+                self.assertEqual(len(hide_calls), 1)
+                self.assertEqual(len(quit_calls), 1)
+
+            self._run_with_gui(seed, body_tray)
+
+            # 트레이 우클릭 메뉴 "종료" -> 완전 종료 및 트레이 아이콘 정리
+            def body_tray_quit(gui, _tmp, _rp, qt_app):
+                gui.show()
+                qt_app.processEvents()
+                ev = QCloseEvent()
+                gui.closeEvent(ev)
+                self.assertFalse(gui.isVisible())
+                quit_calls = []
+                with patch.object(QApplication, "quit", staticmethod(lambda: quit_calls.append(True))):
+                    gui.tray_quit_action.trigger()
+                    qt_app.processEvents()
+                self.assertTrue(gui._force_quit)
+                self.assertTrue(gui.stop.is_set())
+                self.assertIsNone(gui.tray_icon)
+                self.assertEqual(len(quit_calls), 1)
+
+            self._run_with_gui(seed, body_tray_quit)
+
+            # 단일 인스턴스 IPC: 트레이 숨김 상태에서 재실행 신호(notify_existing_instance) 수신 시 기존 창 복원, 종료 후 서버 해제
+            def body_single_instance(gui, _tmp, _rp, qt_app):
+                import os as _os, time as _time
+                key = f"SabreAutoLookupTest_{_os.getpid()}_{int(_time.time() * 1000)}"
+                self.assertTrue(gui.start_instance_server(key))
+                gui.show()
+                qt_app.processEvents()
+                ev = QCloseEvent()
+                gui.closeEvent(ev)
+                self.assertFalse(gui.isVisible())
+                self.assertTrue(app_mod.notify_existing_instance(key, timeout_ms=500))
+                for _ in range(20):
+                    qt_app.processEvents()
+                    if gui.isVisible():
+                        break
+                    _time.sleep(0.02)
+                self.assertTrue(gui.isVisible())
+                with patch.object(QApplication, "quit", staticmethod(lambda: None)):
+                    gui.quit_app()
+                    qt_app.processEvents()
+                self.assertIsNone(gui._instance_server)
+                self.assertFalse(app_mod.notify_existing_instance(key, timeout_ms=100))
+
+            self._run_with_gui(seed, body_single_instance)
+
+        # 2) 시스템 트레이 미지원 환경: X 닫기 -> 일반 종료 허용
+        with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: False)):
+            def body_no_tray(gui, _tmp, _rp, _qt_app):
+                self.assertIsNone(gui.tray_icon)
+                ev = QCloseEvent()
+                gui.closeEvent(ev)
+                self.assertTrue(ev.isAccepted())
+                self.assertTrue(gui.stop.is_set())
+
+            self._run_with_gui(seed, body_no_tray)
 
     def test_cli_select_jobs_and_summary(self):
         import sabre_cli as cli
@@ -999,6 +1371,11 @@ class CoreTest(unittest.TestCase):
             (logs_d / "batch_20261125.json").write_text('{"ok": true, "status": "running", "pid": 999999}', encoding="utf-8")
             st_dead = cli.read_batch_status("20261125", logs_dir=logs_d)
             self.assertEqual((st_dead["status"], st_dead["ok"]), ("crashed", False))
+            # 날짜 생략 시 오늘 파일이 없으면 전날(어제) 배치 결과를 조회한다
+            st_yest = cli.read_batch_status("", logs_dir=logs_d, today=date(2026, 11, 26))
+            self.assertEqual((st_yest["date"], st_yest["status"]), ("20261125", "crashed"))
+            # 전날에도 없으면 not_found (2일 전 파일로 오인 금지)
+            self.assertEqual(cli.read_batch_status("", logs_dir=logs_d, today=date(2026, 11, 27))["status"], "not_found")
         routes = [
             c.normalize_route({"routeGroup": "ICN-TAO", "region": "칭다오", "origin": "ICN", "destination": "TAO",
                                "airline": "KE", "depFlight": "KE843", "retFlight": "KE844", "days": "2,3", "endDate": "2027-10-31"}),
@@ -1426,6 +1803,7 @@ class CoreTest(unittest.TestCase):
             with zipfile.ZipFile(zpath, "w") as zf:
                 zf.writestr(inst.APP_EXE_NAME, b"NEW-EXE")
                 zf.writestr("sabre-routes.json", '[{"routeGroup":"SEED"}]')
+                zf.writestr("sabre-schedules.json", '{"schema":"sabre-schedules-v1","days":{}}')
                 zf.writestr("assets/sabre_icon.ico", b"ICO")
 
             inst_dir = root / "installed"
@@ -1433,11 +1811,13 @@ class CoreTest(unittest.TestCase):
             (inst_dir / inst.APP_EXE_NAME).write_bytes(b"OLD-EXE")
             (inst_dir / "sabre-routes.json").write_text('[{"routeGroup":"USER"}]', encoding="utf-8")
             (inst_dir / "sabre-config.json").write_text('{"agentId":"ME"}', encoding="utf-8")
+            (inst_dir / "sabre-schedules.json").write_text('{"schema":"sabre-schedules-v1","days":{"mon":{"enabled":true}}}', encoding="utf-8")
 
             exe = inst.install_payload(zpath, inst_dir)
             self.assertEqual(exe.read_bytes(), b"NEW-EXE")
             self.assertIn("USER", (inst_dir / "sabre-routes.json").read_text(encoding="utf-8"))
             self.assertIn("ME", (inst_dir / "sabre-config.json").read_text(encoding="utf-8"))
+            self.assertIn('"enabled":true', (inst_dir / "sabre-schedules.json").read_text(encoding="utf-8"))
             self.assertTrue((inst_dir / "assets" / "sabre_icon.ico").exists())
 
             fresh_dir = root / "fresh"
@@ -1691,7 +2071,494 @@ class CoreTest(unittest.TestCase):
                 gui.close()
                 qt_app.processEvents()
 
+    def test_baggage_parsers_and_upgrade_with_cache_and_single_date(self):
+        import sabre_terminal as t
+
+        wp_bg_nil = (
+            "PSGR TYPE  ADT - 01\n"
+            "     CXR RES DATE  FARE BASIS      NVB   NVA    BG\n"
+            " SEL\n"
+            " PQC TW  D   02MAR DKVLB50         02MAR 02MAR NIL\n"
+            " SEL TW  H   06MAR HKVLB50         06MAR 06MAR 15K\n"
+            "FARE  KRW    223600\n"
+            "TOTAL KRW    521600\n"
+            "SEL TW PQC76.87TW SEL89.68NUC166.55END ROE1342.36847\n"
+        )
+        wp_bag_nil = (
+            "WP*BAG\n"
+            "ATTN*BAG ALLOWANCE     -ICNPQC-NIL/TW\n"
+            "ATTN*BAG ALLOWANCE     -PQCICN-15KG/TW\n"
+        )
+        self.assertEqual(c.parse_baggage_status(wp_bg_nil), [False, True])
+        self.assertEqual(c.parse_baggage_status(wp_bag_nil), [False, True])
+        self.assertEqual(c.parse_booked_classes(wp_bg_nil, "TW"), ("D", "H"))
+
+        tw_avail = "02MAR TUE ICN/Z¥9 PQC/-2\n 1TW  55 Y9 H9 D9 B9 AC IC ICNPQC 1900 2305"
+        tw_row = c.find_row(c.parse_availability(tw_avail), "TW", 55)
+        self.assertEqual(c.higher_economy_classes(tw_row["classes"], "B", pax=1), ["D", "H", "Y"])
+
+        route = c.normalize_route({
+            "routeGroup": "VN-ICN-PQC-LCC", "origin": "ICN", "destination": "PQC",
+            "airline": "TW", "depFlight": "TW055", "retFlight": "TW056",
+            "days": "4", "endDate": "2027-03-24", "pax": "1", "bookingClass": "Y", "fareOnly": True,
+        })
+        sent: list[str] = []
+        seg_cls = ["Y", "Y"]
+
+        class FakeTerm:
+            long_sell = True
+            _last_wpncb = ""
+            _last_reason = ""
+
+            def cmd(self, text, settle=0.25):
+                sent.append(text)
+                if text == "I":
+                    seg_cls[:] = ["Y", "Y"]
+                    return "IGD"
+                if text.startswith("0TW55Y") or text.startswith("XI§0TW55Y"):
+                    seg_cls[:] = ["Y", "Y"]
+                    return " 1 TW 55Y 02MAR 2 ICNPQC SS1 1900 2305\n 2 TW 56Y 06MAR 6 PQCICN SS1 0005 0720"
+                if text.startswith("1") and text.endswith("¥TW"):
+                    return tw_avail
+                if text == "WPNCB":
+                    seg_cls[:] = ["B", "H"]
+                    return (
+                        "PSGR TYPE  ADT - 01\n"
+                        "     CXR RES DATE  FARE BASIS      NVB   NVA    BG\n"
+                        " SEL\n"
+                        " PQC TW  B   02MAR BKVLB50         02MAR 02MAR NIL\n"
+                        " SEL TW  H   06MAR HKVLB50         06MAR 06MAR 15K\n"
+                        "FARE  KRW    206400\nTOTAL KRW    504400\n"
+                        "SEL TW PQC64.06TW SEL89.68NUC153.74END\n"
+                    )
+                if text.startswith("WC1"):
+                    seg_cls[0] = text[3:]
+                    return f"OK - CLASS OF SERVICE CHANGED\n1 TW 55{seg_cls[0]} 02MAR 2 ICNPQC SS1 1900 2305"
+                if text == "WP":
+                    if seg_cls[0] == "D":
+                        return wp_bg_nil
+                    return (
+                        "PSGR TYPE  ADT - 01\n"
+                        "     CXR RES DATE  FARE BASIS      NVB   NVA    BG\n"
+                        " SEL\n"
+                        " PQC TW  H   02MAR HKVLB50         02MAR 02MAR 15K\n"
+                        " SEL TW  H   06MAR HKVLB50         06MAR 06MAR 15K\n"
+                        "FARE  KRW    240800\nTOTAL KRW    538800\n"
+                        "SEL TW PQC89.68TW SEL89.68NUC179.36END\n"
+                    )
+                if text == "*I":
+                    return (
+                        f" 1 TW 55{seg_cls[0]} 02MAR 2 ICNPQC SS1 1900 2305 /DCTW /E\n"
+                        f" 2 TW 56{seg_cls[1]} 06MAR 6 PQCICN SS1 0005 0720 /DCTW /E"
+                    )
+                return ""
+
+        term = FakeTerm()
+        # 1) 1일차: B(NIL) -> 가용조회 -> WC1D(NIL) -> WC1H(15K) = 240800, WP*BAG 호출 없음
+        self.assertEqual(t.query_once(term, route, 4, date(2027, 3, 2), 0.0, include_baggage=True), 240800)
+        self.assertIn("WC1D", sent)
+        self.assertIn("WC1H", sent)
+        self.assertNotIn("WP*BAG", sent)
+
+        # 2) 2일차: 캐시 학습 후 B(NIL)에서 가용조회·D 재시도 없이 바로 WC1H 점프
+        sent.clear()
+        self.assertEqual(t.query_once(term, route, 4, date(2027, 3, 3), 0.0, include_baggage=True), 240800)
+        self.assertNotIn("I", sent)
+        self.assertTrue(sent[0].startswith("XI§0TW55Y"))
+        self.assertEqual([x for x in sent if x.startswith("1") or x.startswith("WC")], ["WC1H"])
+
+        # 3) 단건 일정 조회도 동일 로직으로 수하물 포함 운임(240800)과 H 클래스 세그를 반환
+        sent.clear()
+        fare, detail = t.query_by_korea_dates(term, route, date(2027, 3, 2), date(2027, 3, 6), include_baggage=True)
+        self.assertEqual(fare, 240800)
+        self.assertIsNotNone(detail)
+        self.assertEqual((detail["base"], detail["total"]), (240800, 538800))
+        self.assertIn("55H", detail["segments"][0])
+
+    def test_baggage_edge_cases_ui_fallback_combinability_and_sold_out(self):
+        import sabre_terminal as t
+
+        route = c.normalize_route({
+            "routeGroup": "VN-ICN-DAD-LCC", "origin": "ICN", "destination": "DAD",
+            "airline": "RS", "depFlight": "RS095", "retFlight": "RS096",
+            "days": "4", "endDate": "2027-03-24", "pax": "1", "bookingClass": "Y", "fareOnly": True,
+        })
+        av_out = "02MAR TUE ICN/Z¥9 DAD/-2\n 1RS  95 Y4 T4 R4 U4 I4 XC ICNDAD 2055 2340"
+        av_ret = "06MAR SAT DAD/Z¥7 ICN/+2\n 1RS  96 Y4 M4 T4 I4 XC DADICN 0040 0715"
+
+        # 1) 호스트 BG 열이 이미 양구간 15K이면 WP*BAG/WC 호출 없이 즉시 반환
+        sent_ok: list[str] = []
+        class OkTerm:
+            long_sell = True
+            _last_wpncb = ""
+            _last_reason = ""
+            def cmd(self, text, settle=0.25):
+                sent_ok.append(text)
+                if text == "I":
+                    return "IGD"
+                if text.startswith("0RS95Y"):
+                    return " 1 RS 95Y 02MAR 2 ICNDAD SS1 2055 2340"
+                if text == "WPNCB":
+                    return (
+                        " DAD RS  T   02MAR TOW 02MAR 02MAR 15K\n"
+                        " SEL RS  T   06MAR TOW 06MAR 06MAR 15K\n"
+                        "FARE  KRW    220000\nTOTAL KRW    504100\nSEL RS DAD81.94RS SEL81.94NUC163.88END\n"
+                    )
+                return ""
+        self.assertEqual(t.query_once(OkTerm(), route, 4, date(2027, 3, 2), 0.0, include_baggage=True), 220000)
+        self.assertEqual(sent_ok, ["I", "0RS95Y02MARICNDADNN1§0RS96Y06MARDADICNNN1", "WPNCB"])
+
+        # 2) UI 카드(BG 열 숨김) + WP*BAG 폴백 + 왕복 조합 불가(NO COMBINABLE FARES) 시 반대 구간 상향 폴백
+        seg = ["Y", "Y"]
+        sent_comb: list[str] = []
+        class CombTerm:
+            long_sell = True
+            _last_wpncb = ""
+            _last_reason = ""
+            def cmd(self, text, settle=0.25):
+                sent_comb.append(text)
+                if text == "I":
+                    seg[:] = ["Y", "Y"]
+                    return "IGD"
+                if text.startswith("0RS95Y"):
+                    return " 1 RS 95Y 02MAR 2 ICNDAD SS1 2055 2340"
+                if text == "102MARICNDAD¥RS":
+                    return av_out
+                if text == "106MARDADICN¥RS":
+                    return av_ret
+                if text == "WPNCB":
+                    seg[:] = ["I", "T"]
+                    return (
+                        "WPNCB\n1- KRW170000 KRW284100 XT KRW454100 ADT\n"
+                        "SEL RS DAD44.69RS SEL81.94NUC126.63END\n"
+                        "1 RS 95I 02MAR 2 ICNDAD SS1 2055 2340 /DCRS /E\n"
+                        "2 RS 96T 06MAR 6 DADICN SS1 0040 0715 /DCRS /E\n"
+                    )
+                if text == "WP*BAG":
+                    b1 = "15KG" if seg[0] in ("T", "Y") else "NIL"
+                    b2 = "15KG" if seg[1] in ("T", "M", "Y") else "NIL"
+                    return f"ATTN*BAG ALLOWANCE -ICNDAD-{b1}/RS\nATTN*BAG ALLOWANCE -DADICN-{b2}/RS"
+                if text.startswith("WC1"):
+                    seg[0] = text[3:]
+                    return "OK - CLASS OF SERVICE CHANGED"
+                if text.startswith("WC2"):
+                    seg[1] = text[3:]
+                    return "OK - CLASS OF SERVICE CHANGED"
+                if text == "WP":
+                    # T/T는 조합 불가 -> 반대편을 M으로 올려 T/M에서 성공하는 시나리오
+                    if seg == ["T", "T"]:
+                        return "NO COMBINABLE FARES FOR CLASS USED"
+                    fare_val = 235000 if seg == ["T", "M"] else 190000
+                    return f"1- KRW{fare_val} KRW284100 XT KRW{fare_val + 284100} ADT\nSEL RS DAD81.94RS SEL81.94NUC163.88END"
+                return ""
+        self.assertEqual(t.query_once(CombTerm(), route, 4, date(2027, 3, 2), 0.0, include_baggage=True), 235000)
+        self.assertIn("WP*BAG", sent_comb)
+        self.assertIn("WC1T", sent_comb)
+        self.assertIn("WC2M", sent_comb)
+
+        # 3) 양구간 모두 NIL이고 상위 이코노미 좌석이 모두 마감이면 예약마감(SOLD) 반환
+        sent_sold: list[str] = []
+        class SoldTerm:
+            long_sell = True
+            _last_wpncb = ""
+            _last_reason = ""
+            def cmd(self, text, settle=0.25):
+                sent_sold.append(text)
+                if text == "I":
+                    return "IGD"
+                if text.startswith("0RS95Y"):
+                    return " 1 RS 95Y 02MAR 2 ICNDAD SS1 2055 2340"
+                if text == "102MARICNDAD¥RS":
+                    return "02MAR TUE ICN/Z¥9 DAD/-2\n 1RS  95 Y0 T0 R0 U0 I4 XC ICNDAD 2055 2340"
+                if text == "WPNCB":
+                    return (
+                        " DAD RS  I   02MAR IOW 02MAR 02MAR NIL\n"
+                        " SEL RS  I   06MAR IOW 06MAR 06MAR NIL\n"
+                        "FARE  KRW    150000\nTOTAL KRW    434100\nSEL RS DAD44.69RS SEL44.69NUC89.38END\n"
+                    )
+                return ""
+        st = SoldTerm()
+        self.assertEqual(t.query_once(st, route, 4, date(2027, 3, 2), 0.0, include_baggage=True), c.SOLD)
+        self.assertEqual(st._last_reason, "위탁수하물 포함 좌석 마감")
+        self.assertEqual(sent_sold.count("I"), 1)  # Long Sell 마감 판정 후 불필요한 가용 폴백 재시도 없음
+
+    def test_stage1_speed_xi_chaining_wpnc_non_op_and_sold_cooldown(self):
+        import sabre_terminal as t
+
+        route = c.normalize_route({
+            "routeGroup": "VN-ICN-DAD-KE", "origin": "ICN", "destination": "DAD",
+            "airline": "KE", "depFlight": "KE457", "retFlight": "KE458",
+            "days": "3", "endDate": "2027-03-24", "pax": "1", "bookingClass": "Y", "fareOnly": True,
+        })
+
+        # 1) 1일차 I + 0§0 + WPNC -> 2일차 XI§0§0 + WPNC(I 생략) -> NO ITIN 자가 복구
+        sent: list[str] = []
+        force_no_itin = [False]
+        class FastWpncTerm:
+            long_sell = True
+            _price_cmd = "WPNC"
+            _has_itin = False
+            def cmd(self, text, settle=0.25):
+                sent.append(text)
+                if text == "I":
+                    return "IGD"
+                if text.startswith("XI§") and force_no_itin[0]:
+                    force_no_itin[0] = False
+                    return "NO ITIN"
+                if "§" in text:
+                    return " 1545 2205 5 D SEG 2 SS Y /DCKE /E"
+                if text == "WPNC":
+                    return (
+                        " DAD KE  K   02MAR KLUV 02MAR 02MAR 1PC\n"
+                        " SEL KE  L   05MAR LLUV 05MAR 05MAR 1PC\n"
+                        "FARE  KRW    445000\nTOTAL KRW    764500\n"
+                        "SEL KE DAD175.06KE SEL156.43NUC331.49END\n"
+                        "CHANGE BOOKING CLASS - 1K 2L\n"
+                    )
+                return ""
+
+        term = FastWpncTerm()
+        self.assertEqual(t.query_once(term, route, 3, date(2027, 3, 2), 0.0, include_baggage=True), 445000)
+        self.assertEqual(sent, ["I", "0KE457Y02MARICNDADNN1§0KE458Y05MARDADICNNN1", "WPNC"])
+        self.assertTrue(term._has_itin)
+
+        sent.clear()
+        self.assertEqual(t.query_once(term, route, 3, date(2027, 3, 3), 0.0, include_baggage=True), 445000)
+        self.assertEqual(sent, ["XI§0KE457Y03MARICNDADNN1§0KE458Y06MARDADICNNN1", "WPNC"])
+
+        # NO ITIN 발생 시 I 재호출 없이 즉시 0§0로 복구
+        sent.clear()
+        force_no_itin[0] = True
+        self.assertEqual(t.query_once(term, route, 3, date(2027, 3, 4), 0.0), 445000)
+        self.assertEqual(sent, [
+            "XI§0KE457Y04MARICNDADNN1§0KE458Y07MARDADICNNN1",
+            "0KE457Y04MARICNDADNN1§0KE458Y07MARDADICNNN1",
+            "WPNC",
+        ])
+
+        # 2) WPNC + 수화물포함조회 시 NIL 감지되면 WPNCB로 1회 리북 후 NIL 구간만 상향
+        tw_route = c.normalize_route({
+            "routeGroup": "VN-ICN-PQC-LCC", "origin": "ICN", "destination": "PQC",
+            "airline": "TW", "depFlight": "TW055", "retFlight": "TW056",
+            "days": "4", "endDate": "2027-03-24", "pax": "1", "bookingClass": "Y", "fareOnly": True,
+        })
+        sent_tw: list[str] = []
+        seg = ["Y", "Y"]
+        class WpncBagTerm:
+            long_sell = True
+            _price_cmd = "WPNC"
+            _has_itin = False
+            def cmd(self, text, settle=0.25):
+                sent_tw.append(text)
+                if text == "I":
+                    seg[:] = ["Y", "Y"]
+                    return "IGD"
+                if "§" in text:
+                    return " 0005 0720 6 SEG 2 SS Y /DCTW /E"
+                if text == "102MARICNPQC¥TW":
+                    return "02MAR TUE ICN/Z¥9 PQC/-2\n 1TW  55 Y9 H9 B9 AC ICNPQC 1900 2305"
+                if text == "WPNC":
+                    return (
+                        " PQC TW  B   02MAR BKV 02MAR 02MAR NIL\n"
+                        " SEL TW  H   06MAR HKV 06MAR 06MAR 15K\n"
+                        "FARE  KRW    206400\nTOTAL KRW    504400\nSEL TW PQC64.06TW SEL89.68NUC153.74END\n"
+                    )
+                if text == "WPNCB":
+                    seg[:] = ["B", "H"]
+                    return (
+                        " PQC TW  B   02MAR BKV 02MAR 02MAR NIL\n"
+                        " SEL TW  H   06MAR HKV 06MAR 06MAR 15K\n"
+                        "FARE  KRW    206400\nTOTAL KRW    504400\nSEL TW PQC64.06TW SEL89.68NUC153.74END\n"
+                    )
+                if text == "WC1H":
+                    seg[0] = "H"
+                    return "OK - CLASS OF SERVICE CHANGED"
+                if text == "WP":
+                    return (
+                        " PQC TW  H   02MAR HKV 02MAR 02MAR 15K\n"
+                        " SEL TW  H   06MAR HKV 06MAR 06MAR 15K\n"
+                        "FARE  KRW    240800\nTOTAL KRW    538800\nSEL TW PQC89.68TW SEL89.68NUC179.36END\n"
+                    )
+                return ""
+        self.assertEqual(t.query_once(WpncBagTerm(), tw_route, 4, date(2027, 3, 2), 0.0, include_baggage=True), 240800)
+        self.assertIn("WPNC", sent_tw)
+        self.assertIn("WPNCB", sent_tw)
+        self.assertIn("WC1H", sent_tw)
+
+        # 3) 미운항 요일(CN + 정상 가용 화면에 편명 없음)은 즉시 예약마감(SOLD)으로 종료(재시도 없음), 빈 가용 오류는 ERR 유지
+        we_route = c.normalize_route({
+            "routeGroup": "VN-ICN-CXR-LCC", "origin": "ICN", "destination": "CXR",
+            "airline": "WE", "depFlight": "WE205", "retFlight": "WE206",
+            "days": "4", "endDate": "2027-03-24", "pax": "1", "bookingClass": "Y", "fareOnly": True,
+        })
+        sent_we: list[str] = []
+        broken_avail = [False]
+        class NonOpTerm:
+            long_sell = True
+            _has_itin = False
+            def cmd(self, text, settle=0.25):
+                sent_we.append(text)
+                if text == "I":
+                    return "IGD"
+                if "§" in text:
+                    return "CN"
+                if text.startswith("1"):
+                    if broken_avail[0]:
+                        return ""
+                    return "01MAR MON ICN/Z¥9 CXR/-2\n 1WE 271 Y9 B9 ICNHAN 1915 2220"
+                return ""
+        nt = NonOpTerm()
+        self.assertEqual(t.query_date(nt, we_route, 4, date(2027, 3, 1)), c.SOLD)
+        self.assertEqual(sent_we.count("101MARICNCXR¥WE"), 1)  # settle=0.8 재시도 없음
+        self.assertIn("미운항", nt._last_reason)
+
+        broken_avail[0] = True
+        sent_we.clear()
+        self.assertEqual(t.query_date(nt, we_route, 4, date(2027, 3, 1)), c.ERR)
+        self.assertEqual(sent_we.count("101MARICNCXR¥WE"), 2)  # 진짜 통신/빈 응답은 재시도 유지
+
+        # 4) 연속 3일 마감/미운항이면 Long Sell 쿨다운(4일차부터 Long Sell 생략), 좌석 열리면 즉시 재개
+        sent_cd: list[str] = []
+        open_now = [False]
+        class CooldownTerm:
+            long_sell = True
+            _price_cmd = "WPNC"
+            _has_itin = False
+            def cmd(self, text, settle=0.25):
+                sent_cd.append(text)
+                if text == "I":
+                    return "IGD"
+                if "§" in text:
+                    return " 1545 2205 5 SEG 2 SS Y /DCKE /E" if open_now[0] else "UC1"
+                if text.startswith("1"):
+                    day_s = text[1:6]
+                    if open_now[0]:
+                        return f"{day_s} TUE ICN/Z¥9 DAD/-2\n 1KE 457 Y9 K9 ICNDAD 1110 1415\n 2KE 458 Y9 K9 DADICN 1545 2205"
+                    return f"{day_s} TUE ICN/Z¥9 DAD/-2\n 1KE 457 Y0 K0 ICNDAD 1110 1415"
+                if text.startswith("01Y"):
+                    return " 1 KE 457Y 05MAR 5 ICNDAD SS1" if sent_cd[-2].startswith("105MAR") else " 2 KE 458Y 08MAR 1 DADICN SS1"
+                if text == "WPNC":
+                    return "FARE KRW 400000\nTOTAL KRW 700000\nSEL KE DAD150.00KE SEL150.00NUC300.00END"
+                return ""
+        cdt = CooldownTerm()
+        for day_num in (1, 2, 3):
+            self.assertEqual(t.query_once(cdt, route, 3, date(2027, 3, day_num), 0.0), c.SOLD)
+        self.assertGreater(cdt._ls_skip_left, 0)
+        sent_cd.clear()
+        self.assertEqual(t.query_once(cdt, route, 3, date(2027, 3, 4), 0.0), c.SOLD)
+        self.assertFalse(any("§" in cmd for cmd in sent_cd))  # 쿨다운 중 Long Sell 생략
+        # 좌석이 다시 열리면 가용조회 성공 후 즉시 쿨다운 해제 -> 다음 날 Long Sell 재개
+        open_now[0] = True
+        self.assertEqual(t.query_once(cdt, route, 3, date(2027, 3, 5), 0.0), 400000)
+        self.assertEqual(cdt._ls_skip_left, 0)
+        sent_cd.clear()
+        self.assertEqual(t.query_once(cdt, route, 3, date(2027, 3, 6), 0.0), 400000)
+        self.assertTrue(any("§" in cmd for cmd in sent_cd))
+
+    def test_baggage_checkbox_and_login_button_layout(self):
+        from PySide6.QtWidgets import QApplication
+        import sabre_app as app_mod
+        import sabre_terminal as t
+
+        qt_app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            rp, cfgp = tmp / "sabre-routes.json", tmp / "sabre-config.json"
+            c.save_routes(rp, [c.normalize_route({
+                "routeGroup": "ICN-PQC", "origin": "ICN", "destination": "PQC",
+                "airline": "TW", "depFlight": "TW055", "retFlight": "TW056",
+                "days": "4", "endDate": "2027-03-24",
+            })])
+            orig = (app_mod.ROUTES_PATH, app_mod.CONFIG_PATH, t.run_job, t.run_single_date)
+            app_mod.ROUTES_PATH, app_mod.CONFIG_PATH = rp, cfgp
+            gui = app_mod.App()
+            try:
+                # 1) 브라우저 실행/로그인 버튼이 폴더열기 바로 왼쪽에 위치
+                head_lay = gui.folder_btn.parentWidget().layout()
+                head_widgets = [head_lay.itemAt(i).widget() for i in range(head_lay.count()) if head_lay.itemAt(i).widget() is not None]
+                self.assertEqual(head_widgets.index(gui.login_btn) + 1, head_widgets.index(gui.folder_btn))
+
+                # 2) 수화물포함조회 체크박스가 단건 일정 조회와 조회 시작 버튼 사이에 위치
+                self.assertEqual(gui.baggage_chk.text(), "수화물포함조회")
+                tb_lay = gui.run_btn.parentWidget().layout()
+                tb_widgets = [tb_lay.itemAt(i).widget() for i in range(tb_lay.count()) if tb_lay.itemAt(i).widget() is not None]
+                self.assertEqual(tb_widgets.index(gui.single_date_chk) + 1, tb_widgets.index(gui.baggage_chk))
+                self.assertEqual(tb_widgets.index(gui.baggage_chk) + 1, tb_widgets.index(gui.run_btn))
+
+                # 3) 실행 중 비활성화 연동 및 기간/단건 조회 양쪽에 include_baggage 전달 확인
+                gui._running = True
+                gui._refresh_run_button()
+                self.assertFalse(gui.baggage_chk.isEnabled())
+                gui._running = False
+                gui._refresh_run_button()
+                self.assertTrue(gui.baggage_chk.isEnabled())
+
+                seen = []
+                t.run_job = lambda *a, **kw: (seen.append(("job", kw.get("include_baggage"))), tmp / "out.xlsx")[1]
+                t.run_single_date = lambda *a, **kw: (seen.append(("single", kw.get("include_baggage"))), [])[1]
+                gui.worker([(gui.routes[0], 4, date(2027, 3, 2), date(2027, 3, 2))], include_baggage=True)
+                gui.single_date_worker([(gui.routes[0], 4, date(2027, 3, 2), date(2027, 3, 6))], date(2027, 3, 2), date(2027, 3, 6), 1, include_baggage=True)
+                self.assertEqual(seen, [("job", True), ("single", True)])
+            finally:
+                app_mod.ROUTES_PATH, app_mod.CONFIG_PATH, t.run_job, t.run_single_date = orig
+                gui.close()
+                qt_app.processEvents()
+
+    def test_launch_and_login_pcc_only_screen(self):
+        import threading
+        import sabre_terminal as t
+
+        evals = []
+
+        class FakePage:
+            def __init__(self, target):
+                self.target = target
+                self.closed = False
+
+            def eval(self, expr):
+                evals.append(expr)
+                if "document.body?document.body.innerText" in expr:
+                    return "Enter PCC"
+                if "!!document.querySelector('input[name=\"userId\"]')" in expr:
+                    return False
+                if "!!document.querySelector('input[name=\"group\"]')" in expr:
+                    return True
+                if 'input[name="cmdln"]' in expr:
+                    return True
+                return None
+
+            def send(self, *_a, **_kw):
+                return {}
+
+            def close(self):
+                self.closed = True
+
+        state = {"step": 0}
+        def fake_find_target(host):
+            if host == "accounts.havail.sabre.com":
+                state["step"] += 1
+                return {"url": "https://accounts.havail.sabre.com/login"} if state["step"] <= 2 else None
+            if host == "srw.sabre.com":
+                return {"url": "https://srw.sabre.com/"} if state["step"] >= 2 else None
+            return None
+
+        orig_find, orig_page, orig_conn, orig_sleep = t.find_target, t.Page, t.Terminal.connect, t.time.sleep
+        t.find_target = fake_find_target
+        t.Page = FakePage
+        t.Terminal.connect = classmethod(lambda cls, prefer_api=False: FakePage({}))
+        t.time.sleep = lambda *_a: None
+        logs = []
+        try:
+            ok = t.launch_and_login(
+                {"pcc": "4028"}, lambda m, _p=None: logs.append(m), threading.Event(),
+                push_resend_interval=0.1, max_push_resends=0,
+            )
+            self.assertTrue(ok)
+            self.assertTrue(any("PCC 정보를 입력했습니다." in m for m in logs))
+            self.assertTrue(any('"4028"' in e and 'input[name="group"]' in e for e in evals))
+        finally:
+            t.find_target, t.Page, t.Terminal.connect, t.time.sleep = orig_find, orig_page, orig_conn, orig_sleep
+
 
 if __name__ == "__main__":
     unittest.main()
-

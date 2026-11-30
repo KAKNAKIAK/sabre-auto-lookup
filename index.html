@@ -287,7 +287,8 @@
         <a href="#period">3. 기간 일괄 조회</a>
         <a href="#single">4. 단건 일정 조회</a>
         <a href="#enddate">5. 최종 조회일 업데이트</a>
-        <a href="#etc">6. 로그 · 업데이트 · 단축키</a>
+        <a href="#schedule">6. 주간 예약 실행 편성</a>
+        <a href="#etc">7. 로그 · 트레이 · 단축키</a>
       </nav>
       <div class="nav-sep"></div>
       <a class="repo-link" href="https://github.com/KAKNAKIAK/sabre-auto-lookup/releases/latest" target="_blank" rel="noopener">최신 버전 다운로드</a>
@@ -344,7 +345,8 @@
           <li><strong>노선 추가 · 복사 · 삭제</strong> : 빈 공간을 우클릭하면 <strong>노선을 추가</strong>하고 기존 행을 우클릭하면 <strong>복사하거나 삭제</strong>할 수 있습니다.</li>
           <li><strong>간편 수정</strong> : 행을 <strong>더블클릭</strong>하거나 <kbd>F2</kbd>를 눌러 수정하고 <kbd>Enter</kbd>로 저장합니다. (<kbd>Esc</kbd> 취소)</li>
           <li><strong>엑셀 붙여넣기</strong> : 엑셀에서 여러 행을 복사(<kbd>Ctrl+C</kbd>)해 빈 공간에 붙여넣기(<kbd>Ctrl+V</kbd>)하면 한 번에 추가됩니다.</li>
-          <li><strong>자동 백업 및 복원</strong> : 노선을 수정·삭제할 때마다 이전 상태가 자동 백업됩니다. <strong>설정 &gt; 노선 백업 관리</strong>(<kbd>Ctrl+B</kbd>)에서 백업 주기·보관 개수를 바꾸거나 원하는 시점으로 바로 복원할 수 있습니다.</li>
+          <li><strong>되돌리기 (<kbd>Ctrl+Z</kbd>)</strong> : 상단 <strong>↩ 되돌리기 (Ctrl+Z)</strong> 버튼, 우클릭 메뉴 또는 <kbd>Ctrl+Z</kbd>로 노선 추가·수정·붙여넣기·삭제·CSV 불러오기·최종 조회일 적용·백업 복원 내역을 최대 50단계까지 즉시 되돌릴 수 있습니다.</li>
+          <li><strong>자동 백업 및 예약 자동 반영</strong> : 노선을 수정·삭제할 때마다 이전 상태가 자동 백업되며(<strong>설정 &gt; 노선 백업 관리</strong>, <kbd>Ctrl+B</kbd>), 노선 그룹이 추가·삭제되면 <strong>주간 예약 실행 편성</strong>과 Windows 작업 스케줄러에도 자동 반영됩니다.</li>
         </ul>
 
         <div class="tip warn">
@@ -404,7 +406,8 @@
           <li><strong>날짜 입력</strong> : 숫자 8자리(예: 20261201)만 입력해도 자동으로 날짜 형식으로 바뀝니다. 종료일은 <strong>한달 · 분기 · 반기 · 일년</strong> 버튼으로 빠르게 지정하거나 비워 둘 수 있습니다.</li>
           <li><strong>노선 선택</strong> : 검색창으로 원하는 노선을 찾은 뒤 카드별 <strong>전체선택 / 전체해제</strong> 또는 개별 체크박스로 선택합니다.</li>
           <li><strong>최초 1회 저장 폴더 확인</strong> : 처음 조회를 시작할 때 엑셀을 저장할 폴더 확인 창이 한 번 표시됩니다. 기본값은 <strong>프로그램 설치 폴더 안(output)</strong>이고 경로에 접근할 수 없으면 조회 시작 전에 미리 알려줍니다.</li>
-          <li><strong>조회 실행 및 중단</strong> : <strong>▶ 조회 시작</strong>을 누르면 수집이 시작되고 진행 중 같은 버튼(<strong>■ 정지</strong>)으로 멈출 수 있습니다.</li>
+          <li><strong>수화물포함조회</strong> : 상단의 <strong>수화물포함조회</strong>에 체크하면 무료 위탁수하물이 포함된 운임 기준으로 조회합니다. (기간 일괄 조회·단건 일정 조회·주간 예약 실행 모두 지원)</li>
+          <li><strong>▶ 조회 시작</strong>을 누르면 수집이 시작됩니다. 같은 버튼의 <strong>Ⅱ 일시정지</strong>를 누르면 현재 조회를 마친 뒤 대기하고, <strong>▶ 이어서 조회</strong>로 계속합니다. 바로 오른쪽의 둥근 빨간 정지 버튼(<kbd>■</kbd>)을 누르면 기간 조회의 수집 결과를 저장하고 종료합니다. 단건 일정 조회에서도 일시정지·재개·정지를 사용할 수 있습니다.</li>
           <li><strong>엑셀 확인</strong> : 완료 후 <strong>폴더열기</strong>를 눌러 저장된 엑셀을 확인합니다. (저장 폴더 변경은 <kbd>Ctrl+E</kbd>)</li>
         </ul>
       </section>
@@ -431,6 +434,7 @@
           <li><strong>모드 전환</strong> : 상단 <strong>단건 일정 조회</strong>에 체크하면 <strong>한국출발일 · 한국도착일 · 인원</strong> 입력란과 초록색 <strong>▶ 최저가 확인</strong> 버튼으로 바뀝니다.</li>
           <li><strong>야간 귀국 자동 보정</strong> : 다음 날 새벽 한국에 도착하는 야간편도 한국도착일 기준으로 자동으로 맞춰 조회합니다.</li>
           <li><strong>견적 복사</strong> : 결과 팝업에서 <strong>최저가 복사</strong> 또는 <strong>전체 복사</strong>를 눌러 바로 붙여넣어 사용하세요.</li>
+          <li><strong>결과 다시보기</strong> : 결과 팝업을 닫은 뒤에도 메인 화면 우측 하단 <strong>로그 보기</strong> 창 하단의 <strong>결과 다시보기</strong> 버튼을 누르면 최근 단건 일정 조회 결과를 다시 열어 복사할 수 있습니다. (로그 <strong>비우기</strong> 후에도 유지)</li>
         </ul>
       </section>
 
@@ -454,21 +458,48 @@
         </ul>
       </section>
 
-      <!-- 6. 로그 · 업데이트 · 단축키 -->
-      <section class="card" id="etc">
+      <!-- 6. 주간 예약 실행 편성 -->
+      <section class="card" id="schedule">
         <div class="sec-head">
           <span class="sec-num">6</span>
-          <h2>실행 로그 · 업데이트 · 단축키</h2>
+          <h2>주간 예약 실행 편성 (자동 실행)</h2>
+        </div>
+        <p class="lead">상단 메뉴 <strong>설정 &gt; 주간 예약 실행 편성</strong>(<kbd>Ctrl+T</kbd>)에서 월~일 요일별로 노선 그룹을 나눠 정해진 시각에 자동 조회하도록 편성할 수 있습니다.</p>
+
+        <figure class="shot">
+          <img src="docs/manual_images/10_schedule_window.png" alt="주간 예약 실행 편성 화면" />
+          <figcaption><span>주간 예약 실행 편성 — 공통 조건, 요일별 스케줄, 그룹 카드 클릭 시 세부 노선 펼쳐보기</span><span>클릭하여 확대</span></figcaption>
+        </figure>
+
+        <ul class="points">
+          <li><strong>공통 실행 조건 (전 요일 일괄 적용)</strong> : 상단에서 <strong>실행 시각</strong>(숫자만 입력해도 <code>HH:MM</code>으로 자동 정리), <strong>배정 요일</strong>(월~일 체크 및 <strong>전체 선택 / 전체 해제</strong>), 조회 기간(<strong>자동(실행일 기준)</strong> 또는 <strong>직접 지정</strong>), <strong>수화물포함조회</strong>를 설정하면 전체 요일에 동일하게 적용됩니다.</li>
+          <li><strong>전체 활성화 / 일시 비활성화</strong> : 상단 우측의 초록(<strong>● 활성화</strong>) / 빨강(<strong>● 비활성화</strong>) 버튼을 눌러 기존 요일별 노선 배정은 그대로 유지한 채 Windows 예약 작업만 한 번에 끄거나 다시 켤 수 있습니다.</li>
+          <li><strong>좌측 탐색 및 노선 자동 배정</strong> : 좌측 상단에서 <strong>전체 (n)</strong> · <strong>미배정 (n)</strong> · <strong>요일 비우기</strong> · <strong>노선 자동 배정</strong>을 사용할 수 있습니다. <strong>노선 자동 배정</strong>을 누르면 체크된 배정 요일에 전체 노선 그룹이 작업량 기준으로 균등 분배되며, 각 요일 카드에서 <strong>다음 실행 시각</strong>과 <strong>최근 실행 상태</strong>를 확인할 수 있습니다.</li>
+          <li><strong>우측 노선 카드 &amp; 세부 단일 노선 펼쳐보기</strong> : 우측 목록에서 <strong>요일 배정/추가...</strong>, <strong>요일 이동...</strong>, <strong>제외</strong>로 노선 그룹을 배치할 수 있고 여러 요일 중복 배정도 가능합니다. 그룹 카드 상단을 클릭(<code>▸ / ▾</code>)하면 메인 화면처럼 해당 그룹에 속한 <strong>세부 단일 노선(편명 +일수)</strong>이 펼쳐집니다.</li>
+          <li><strong>자동 저장 · 결과·로그 보기</strong> : 모든 변경 내용은 별도 저장 버튼 없이 즉시 자동 저장되고 백그라운드에서 Windows 작업 스케줄러에 자동 반영됩니다. 하단 <strong>결과·로그 보기</strong>에서 요일별 실행 결과와 상세 로그를 확인할 수 있습니다.</li>
+        </ul>
+
+        <div class="tip warn">
+          <strong>자동 실행 전 확인</strong> · 예약 시각에 무인 자동 로그인·조회를 실행하려면 <strong>설정 &gt; 로그인 정보</strong>(<kbd>Ctrl+L</kbd>)에서 계정과 <strong>로그인 정보 기억하기</strong>를 먼저 저장해 두세요.
+        </div>
+      </section>
+
+      <!-- 7. 로그 · 트레이 · 업데이트 · 단축키 -->
+      <section class="card" id="etc">
+        <div class="sec-head">
+          <span class="sec-num">7</span>
+          <h2>실행 로그 · 시스템 트레이 · 업데이트 · 단축키</h2>
         </div>
 
         <figure class="shot">
           <img src="docs/manual_images/09_log_window.png" alt="실행 로그 창" />
-          <figcaption><span>우측 하단 [로그 보기] 클릭 시 상세 진행 내역 확인</span><span>클릭하여 확대</span></figcaption>
+          <figcaption><span>우측 하단 [로그 보기] 클릭 시 상세 진행 내역 및 단건 결과 다시보기 확인</span><span>클릭하여 확대</span></figcaption>
         </figure>
 
         <ul class="points">
-          <li><strong>로그 보기</strong> : 상세 진행 상황이나 오류 원인이 필요할 때 메인 화면 우측 하단 <strong>로그 보기</strong>를 눌러 확인합니다.</li>
-          <li><strong>자동 업데이트</strong> : 새 버전이 올라오면 프로그램을 켤 때 자동으로 알려줍니다. 승인만 누르면 기존 설정과 노선을 유지한 채 업데이트됩니다. (수동 확인: <strong>도움말 &gt; 업데이트 확인</strong>)</li>
+          <li><strong>로그 보기 · 결과 다시보기</strong> : 상세 진행 상황이나 오류 원인이 필요할 때 메인 화면 우측 하단 <strong>로그 보기</strong>를 눌러 확인합니다. 하단 <strong>결과 다시보기</strong>로 닫았던 최근 단건 일정 조회 팝업도 다시 열 수 있습니다.</li>
+          <li><strong>시스템 트레이 유지 및 완전 종료</strong> : 메인 창 닫기(<kbd>X</kbd>)를 누르면 프로그램이 바로 꺼지지 않고 Windows 시스템 트레이로 숨겨지며, 재실행 시 중복 창 없이 기존 창이 복원됩니다. 완전히 종료하려면 <kbd>Ctrl+Q</kbd>(<strong>파일 &gt; 끝내기</strong>) 또는 트레이 아이콘 우클릭 → <strong>종료</strong>를 사용하세요.</li>
+          <li><strong>자동 업데이트</strong> : 새 버전이 올라오면 프로그램을 켤 때 자동으로 알려줍니다. 승인만 누르면 기존 설정과 노선·예약 편성을 유지한 채 업데이트됩니다. (수동 확인: <strong>도움말 &gt; 업데이트 확인</strong>)</li>
         </ul>
 
         <table>
@@ -480,11 +511,13 @@
           </thead>
           <tbody>
             <tr><td><kbd>Alt+Enter</kbd></td><td>창 최대화 / 원래 크기</td></tr>
-            <tr><td><kbd>Ctrl+Q</kbd></td><td>창 닫기 / 프로그램 끝내기</td></tr>
+            <tr><td><kbd>Ctrl+Q</kbd></td><td>프로그램 완전 종료 (주간 예약 편성 창에서는 해당 창만 닫기)</td></tr>
             <tr><td><kbd>Ctrl+L</kbd></td><td>설정 &gt; 로그인 정보</td></tr>
             <tr><td><kbd>Ctrl+E</kbd></td><td>설정 &gt; 엑셀 저장 경로</td></tr>
             <tr><td><kbd>Ctrl+R</kbd></td><td>설정 &gt; 조회 노선 관리</td></tr>
             <tr><td><kbd>Ctrl+B</kbd></td><td>설정 &gt; 노선 백업 관리</td></tr>
+            <tr><td><kbd>Ctrl+T</kbd></td><td>설정 &gt; 주간 예약 실행 편성</td></tr>
+            <tr><td><kbd>Ctrl+Z</kbd></td><td>조회 노선 관리 되돌리기 (최대 50단계)</td></tr>
             <tr><td><kbd>F2</kbd> / <kbd>Enter</kbd> / <kbd>Esc</kbd></td><td>노선 행 수정 / 저장 / 취소</td></tr>
             <tr><td><kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd></td><td>셀 복사 / 엑셀 다중 붙여넣기</td></tr>
             <tr><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>수정 중인 칸의 맨 앞 / 맨 끝 이동</td></tr>

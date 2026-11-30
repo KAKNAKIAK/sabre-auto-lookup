@@ -6,6 +6,12 @@ Sabre Red Web(`srw.sabre.com`)에서 실시간 `WPNCB` 왕복 최저가 기본�
 
 ## 핵심 특징
 
+- **v1.0.15** — 주간 예약 실행 편성(`ScheduleWindow`) UI·자동화 전면 개편(전 요일 공통 조건 일괄 적용, 배정 요일 전체 선택/해제, `노선 자동 배정`, 초록/빨강 `● 활성화`/`● 비활성화` 마스터 토글, `전체 (n) | 미배정 (n) | 요일 비우기`, 그룹 카드 클릭 시 세부 단일 노선 펼쳐보기, 백그라운드 자동 저장·작업 스케줄러 동기화 및 경합 방지, 노선 추가·삭제 자동 반영) 및 `조회 노선 관리` 다단계 되돌리기(`↩ 되돌리기 (Ctrl+Z)`, CLI `--undo-routes`) 추가. 자동 테스트 58/58 통과.
+- **v1.0.14** — 메인 툴바 정지 버튼(`stop_btn`) 둥근 모서리·흰색 `■` 아이콘 디자인 개선 및 실행 로그(`LogWindow`) 하단 `결과 다시보기` 버튼 추가(닫았던 최근 단건 일정 조회 결과 팝업 재표시, 로그 비우기 후에도 유지).
+- **v1.0.13** — GUI 단일 인스턴스 보장(`QLocalServer`/`QLocalSocket`) 추가: 트레이에 숨겨진 상태에서 시작 메뉴·바로가기로 재실행 시 중복 창을 만들지 않고 기존 창을 최상단으로 복원. 자동 테스트 56/56 통과.
+- **v1.0.12** — 메인 창 닫기(`X`) 시 작업 표시줄에서 숨기고 Windows 시스템 트레이에서 백그라운드 실행 유지(Close to Tray), 트레이 클릭·더블클릭 및 우클릭 메뉴(`열기`/`종료`), `Ctrl+Q`(`파일 > 끝내기`) 완전 종료 및 잔여(고스트) 아이콘 정리 추가. 자동 테스트 56/56 통과.
+- **v1.0.11** — 상단 메뉴바 `예약 실행`(`Ctrl+T`) 월~일 노선 그룹 주간 편성, Windows 작업 스케줄러 연동(`--run-schedule` 무창 정시 실행), GUI·CLI·예약 공통 OS 커널 잠금(`execution.oslock`), CLI `--schedule-*` 명령 및 PCC 단독 로그인 화면 보완 추가. 자동 테스트 55건 통과 및 일요일 예약 정시 실조회(4개 노선그룹·8개 항목 전건 완료, 종료 코드 `0`) 검증 완료.
+
 - **실시간 운임 수집 (운임 DB 불필요)**: `I → 1{출국} → (1*) → 01{클래스} → 1{귀국} → (1*) → 01{클래스} → WPNCB` 순서로 Sabre가 계산한 실제 기본운임(`KRW`)을 직접 추출합니다.
 - **내부 API 고속 엔진 + CDP 자동 폴백**: Chrome `9223` 디버그 세션(`항공자동조회`의 `9222` 포트와 분리)에서 첫 `I` 명령으로 `NGV://POS/SEND` 요청 템플릿을 브라우저 메모리에만 캡처해 인페이지 `fetch()`로 직결 실행합니다. API 호출이 실패하거나 미지원 환경이면 자동으로 CDP UI 입력 모드로 전환합니다.
 - **백그라운드 무간섭 실행**: 조회 시 브라우저 창을 최소화해도 마우스·키보드 포커스를 뺏지 않고 백그라운드로 동작합니다.
@@ -20,8 +26,10 @@ Sabre Red Web(`srw.sabre.com`)에서 실시간 `WPNCB` 왕복 최저가 기본�
 | --- | --- |
 | `세이버자동조회_실행.vbs` | 검은 CMD 창 없이 GUI 실행 (권장) |
 | `세이버자동조회_실행.bat` | `pythonw.exe`로 GUI 실행 후 CMD 즉시 종료 |
-| `sabre_app.py` | Tkinter GUI (`자동조회` 탭 + `조회 노선 관리` 탭) |
-| `sabre_cli.py` | AI 에이전트·배치 자동화용 CLI (`stderr`=진행 로그, `stdout`=JSON 요약) |
+| `sabre_app.py` | PySide6 GUI (`자동조회` + 메뉴바 `예약 실행` + `--run-schedule` 무창 실행 진입점) |
+| `sabre_schedule.py` | 주간 예약 편성(월~일 노선 그룹 분배)·Windows 작업 스케줄러 연동·실행 공통 계층 |
+| `sabre_schedule_ui.py` | 주간 예약 편성 창(`ScheduleWindow`) 및 실행 결과·로그 조회 창 |
+| `sabre_cli.py` | AI 에이전트·배치·예약 관리용 CLI (`stderr`=진행 로그, `stdout`=JSON 요약) |
 | `sabre_terminal.py` | Chrome 9223 CDP 연결, 자동 로그인, 내부 API(`NGV://POS/SEND`) 및 조회 엔진 |
 | `sabre_core.py` | 날짜 변환, 가용/세그/`WPNCB` 파싱, 엑셀 저장·재개방 검증, 노선 JSON 관리 |
 | `sabre-routes.json` | 등록 노선그룹·편명·항공일수(`days`)·조회종료일 설정 |
@@ -39,12 +47,17 @@ Sabre Red Web(`srw.sabre.com`)에서 실시간 `WPNCB` 왕복 최저가 기본�
 2. `[브라우저 실행/로그인]`을 누르면 로그인 팝업이 열립니다. `Agent ID`, `Password`, `PCC`를 입력하고 `로그인`을 누르면 디버그 Chrome(`9223`)에 연결되어 자동 로그인과 Okta 푸시 전송이 진행됩니다.
 3. 팝업에서 `로그인 정보 기억하기`를 체크하면 `sabre-config.json`에 저장되어 2회차부터는 팝업 없이 바로 로그인됩니다(아이디/비밀번호 오류 시 계정 잠금 방지를 위해 저장 기억이 자동 해제됩니다).
 4. `자동조회` 탭에서 시작일·종료일과 조회할 노선그룹·항공일수를 체크한 뒤 `[▶ 조회 시작]`을 누릅니다.
+5. 실행 중 같은 버튼의 `[Ⅱ 일시정지]`를 누르면 현재 조회를 마친 뒤 대기합니다. `[▶ 이어서 조회]`를 누르면 다음 조회부터 계속합니다. 기간 조회와 단건 일정 조회 모두 지원합니다.
+6. 조회 버튼 바로 오른쪽의 작은 빨간 정사각형 버튼은 조회를 종료합니다. 일시정지 중에도 사용할 수 있으며, 기간 조회는 수집한 결과를 저장하고 종료합니다.
+7. 상단 메뉴 `설정 > 주간 예약 실행 편성`(`Ctrl+T`)을 열면 기본으로 `전체 (n)` 화면이 표시됩니다. 상단 공통 조건 카드의 1줄(실행 시각·배정 요일 월~일·`전체 선택`/`전체 해제`·우측 초록 `● 활성화`/빨강 `● 비활성화` 토글), 2줄(조회 기간·`수화물포함조회`)을 설정할 수 있으며, 토글 버튼으로 요일별 배정 노선은 그대로 둔 채 전체 예약 실행을 켜고 끌 수 있습니다. `조회 노선 관리`에서 노선을 추가·삭제하면 예약 편성에도 자동으로 반영되며, 노선 수정·복사·삭제·붙여넣기·CSV 불러오기 후에는 상단 `↩ 되돌리기 (Ctrl+Z)` 버튼 또는 `Ctrl+Z`로 이전 상태로 되돌릴 수 있습니다. 주간 예약 편성 하단 좌측 패널 상단의 `전체 (n) | 미배정 (n) | 요일 비우기 | 노선 자동 배정`과 요일별 카드를 통해 전체·미배정·요일별 배정 노선을 전환하고(`요일 비우기`는 요일 선택 시에만 활성화, `노선 자동 배정`은 체크한 요일에 전체 노선 균등 분배), 노선별 `요일 배정/추가/이동...` 드롭다운 및 `제외`로 배정을 관리합니다(타 요일 중복 배정 허용). 변경 내용은 `sabre-schedules.json` 저장과 Windows 작업 스케줄러 등록·해제가 백그라운드에서 자동으로 동기화되므로 별도 저장 버튼 없이 `[결과·로그 보기]`·`[닫기]`만 사용하면 됩니다. `주간 예약 실행 편성`·`조회 노선 관리` 팝업에서는 `Ctrl+Q`로 팝업창만 닫을 수 있습니다.
+8. 메인 창 닫기(`X`) 버튼을 누르면 프로그램이 종료되지 않고 작업 표시줄에서 숨겨져 Windows 시스템 트레이에서 백그라운드로 계속 실행됩니다. 트레이 아이콘을 클릭·더블클릭하거나 우클릭 메뉴의 `열기`를 누르면 창이 복원되며, `Ctrl+Q`(`파일 > 끝내기`) 또는 트레이 우클릭 메뉴의 `종료`를 누르면 트레이 아이콘을 정리하고 완전히 종료합니다.
 
 ### 2. AI 에이전트 / 명령줄 (CLI)
 
 ```powershell
-# 등록 노선그룹·노선 목록 JSON 조회
+# 등록 노선그룹·노선 목록 JSON 조회 및 직전 노선 백업 되돌리기
 python -X utf8 sabre_cli.py --list
+python -X utf8 sabre_cli.py --undo-routes
 
 # 로그인 및 세션 생존 확인
 python -X utf8 sabre_cli.py --login
@@ -57,7 +70,36 @@ python -X utf8 sabre_cli.py --region 중경,칭다오 --start 2026-12-01 --end 2
 
 # 사용 중인 전체 노선 일괄 조회
 python -X utf8 sabre_cli.py --all
+
+# 실행 중인 CLI 조회 제어 (별도 터미널; 일반 실행/--detach 모두 지원)
+python -X utf8 sabre_cli.py --pause
+python -X utf8 sabre_cli.py --status
+python -X utf8 sabre_cli.py --resume
+
+# 주간 예약 편성 조회·설정·실행·결과·해제 (시각·조회기간·수화물 조건은 전 요일 동일 적용)
+python -X utf8 sabre_cli.py --schedule-list
+python -X utf8 sabre_cli.py --schedule-set all --schedule-time 08:30 --schedule-period auto --schedule-offset 3 --baggage
+python -X utf8 sabre_cli.py --schedule-set all --schedule-disable   # 배정 유지한 채 전체 예약 일시 비활성화 (--schedule-enable로 재활성)
+python -X utf8 sabre_cli.py --schedule-set mon --schedule-enable --schedule-groups ICN-TAO
+python -X utf8 sabre_cli.py --schedule-set thu --schedule-add-groups ICN-TAO
+python -X utf8 sabre_cli.py --schedule-set mon --schedule-groups ICN-TAO --schedule-move-to wed
+python -X utf8 sabre_cli.py --schedule-run mon --detach
+python -X utf8 sabre_cli.py --schedule-status mon
+python -X utf8 sabre_cli.py --schedule-clear
 ```
+
+GUI·CLI·예약 실행은 OS 커널 배타 잠금(`logs/execution.oslock`)을 공유하므로 프로그램 강제 종료 시 잠금이 자동 해제되며, 구버전 비-커널 `logs/batch.lock`만 남은 경우 실행 중인 조회가 없음을 확인한 뒤 수동 정리하세요.
+CLI 일시정지·재개는 GUI와 동일한 공통 엔진을 사용합니다. 명령 응답의
+`pause_requested` / `resume_requested`는 요청 접수이며, 현재 날짜 조회가 끝난
+안전 경계에서 `--status`가 `paused` / `running`으로 바뀝니다. 마지막 조회가 이미
+끝났다면 완료 상태가 우선합니다. 종료한 프로세스를 되살리는 기능이나 GUI 원격 제어는 아닙니다.
+백그라운드 실행 직후에는 자식 프로세스가 초기화될 때까지 잠시 기다린 뒤 제어하세요.
+기존 버전으로 시작한 실행은 지원하지 않으며, GUI와 CLI를 동시에 조회 실행하면 안 됩니다.
+비정상 종료로 `logs/batch.lock`이 남으면 안전을 위해 자동 삭제하지 않습니다.
+조회 프로세스가 모두 종료된 것을 확인한 후에만 해당 잠금 파일을 수동 제거하고 다시 실행하세요.
+
+개발 시 GUI 신규 업무 기능은 CLI도 같은 작업에서 구현·검증합니다. 업무 로직은
+`sabre_terminal.py` / `sabre_core.py`에서 공유하며 세부 완료 기준은 `AGENTS.md`를 따릅니다.
 
 ## 엑셀 저장 규격
 
@@ -70,11 +112,12 @@ python -X utf8 sabre_cli.py --all
 
 - 같은 Sabre 계정(`4028`)은 호스트 터미널 회선(LNIATA)을 공유하므로 **반드시 1개 인스턴스만 실행**해야 합니다. `Area A~F` 동시 병렬 실행은 Sabre 호스트가 `PREVIOUS ENTRY ACTIVE`로 차단하고 여정이 섞이므로 금지합니다.
 - 세션 만료 시 Okta Verify 푸시 승인은 휴대폰에서 직접 눌러야 합니다.
-- 수동 `■ 정지` 후 이어 조회하려면 상단 `시작일`을 마지막 저장 다음 날짜로 맞춰 다시 실행하세요.
+- 일시정지는 현재 실행 안에서 이어서 조회합니다. 빨간 정사각형 정지 버튼으로 종료한 뒤 다시 조회하려면 상단 `시작일`을 마지막 저장 다음 날짜로 맞춰 실행하세요.
 
 ## 검증 명령
 
 ```powershell
 $env:PYTHONUTF8 = "1"
-python -m unittest -v test_sabre_core
+$env:QT_QPA_PLATFORM = "offscreen"
+python -m unittest -v test_sabre_core test_sabre_cli test_sabre_schedule
 ```
