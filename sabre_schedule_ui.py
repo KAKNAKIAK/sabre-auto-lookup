@@ -22,7 +22,7 @@ import sabre_core as c
 import sabre_schedule as sched
 from sabre_ui import (
     CONFIG_PATH, ROUTES_PATH, bind_alt_enter, format_date_edit,
-    has_saved_login, read_config,
+    has_saved_login, matches_route_query, read_config,
 )
 
 
@@ -324,7 +324,7 @@ class ScheduleWindow(QDialog):
         row1.addWidget(self.active_toggle_btn)
         common_lay.addLayout(row1)
 
-        # 2줄: 자동/직접 지정 기간 + 수화물포함조회 + 노선 추가·삭제 자동 반영
+        # 2줄: 자동/직접 지정 기간 + 수화물포함조회 + 노선 그룹 검색
         row2 = QHBoxLayout()
         row2.setSpacing(8)
 
@@ -348,6 +348,12 @@ class ScheduleWindow(QDialog):
         self.baggage_chk = QCheckBox("수화물포함조회")
         self.baggage_chk.toggled.connect(self._on_detail_option_changed)
 
+        self.group_search_edit = QLineEdit()
+        self.group_search_edit.setPlaceholderText("노선그룹 · 공항 · 항공사 · 편명 검색")
+        self.group_search_edit.setClearButtonEnabled(True)
+        self.group_search_edit.setMinimumWidth(200)
+        self.group_search_edit.textChanged.connect(self._render_group_list)
+
         row2.addWidget(self.period_auto_rb)
         row2.addWidget(self.period_manual_rb)
         row2.addWidget(QLabel("시작일"))
@@ -356,7 +362,8 @@ class ScheduleWindow(QDialog):
         row2.addWidget(self.end_edit)
         row2.addSpacing(8)
         row2.addWidget(self.baggage_chk)
-        row2.addStretch()
+        row2.addSpacing(8)
+        row2.addWidget(self.group_search_edit, 1)
         common_lay.addLayout(row2)
 
         root.addWidget(common_card)
@@ -953,6 +960,17 @@ class ScheduleWindow(QDialog):
         self._refresh_day_list()
         self._refresh_summary_and_drift()
 
+    @staticmethod
+    def _matches_group_query(grp: str, rlist: list[dict[str, Any]], query: str) -> bool:
+        tokens = query.strip().upper().split()
+        if not tokens:
+            return True
+        if rlist and any(matches_route_query(r, query) for r in rlist):
+            return True
+        hay = grp.upper()
+        compact = re.sub(r"[\s-]+", "", hay)
+        return all(tok in hay or re.sub(r"[\s-]+", "", tok) in compact for tok in tokens)
+
     def _render_group_list(self) -> None:
         while self.group_list_lay.count():
             item = self.group_list_lay.takeAt(0)
@@ -972,6 +990,7 @@ class ScheduleWindow(QDialog):
         summary = sched.compute_assignment_summary(routes, self.draft)
         assign_days = list(self.draft.get("autoAssignDays") or [])
         has_days = bool(assign_days)
+        query = self.group_search_edit.text() if hasattr(self, "group_search_edit") else ""
 
         self._load_day_into_detail(self.current_day)
 
@@ -983,6 +1002,11 @@ class ScheduleWindow(QDialog):
                 target_list = missing_all + all_names
             else:
                 target_list = sorted(summary["unassignedGroups"], reverse=True)
+
+            target_list = [
+                grp for grp in target_list
+                if self._matches_group_query(grp, grouped.get(grp) or [], query)
+            ]
 
             for grp in target_list:
                 is_missing = grp not in grouped
@@ -1026,10 +1050,21 @@ class ScheduleWindow(QDialog):
                 )
                 self.group_list_lay.addWidget(row)
 
+            if not target_list and query.strip():
+                empty_lbl = QLabel("검색 조건에 일치하는 노선 그룹이 없습니다.")
+                empty_lbl.setObjectName("MutedLabel")
+                empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                empty_lbl.setContentsMargins(0, 24, 0, 0)
+                self.group_list_lay.addWidget(empty_lbl)
+
             self.group_list_lay.addStretch()
             return
 
         cur_list = sorted(self.draft["days"][self.current_day]["groups"], reverse=True) if has_days else []
+        cur_list = [
+            grp for grp in cur_list
+            if self._matches_group_query(grp, grouped.get(grp) or [], query)
+        ]
         other_days = [d for d in assign_days if d != self.current_day]
         for grp in cur_list:
             is_missing = grp not in grouped
@@ -1066,6 +1101,13 @@ class ScheduleWindow(QDialog):
                 remove_btn=rm_btn,
             )
             self.group_list_lay.addWidget(row)
+
+        if not cur_list and query.strip():
+            empty_lbl = QLabel("검색 조건에 일치하는 노선 그룹이 없습니다.")
+            empty_lbl.setObjectName("MutedLabel")
+            empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty_lbl.setContentsMargins(0, 24, 0, 0)
+            self.group_list_lay.addWidget(empty_lbl)
 
         self.group_list_lay.addStretch()
 

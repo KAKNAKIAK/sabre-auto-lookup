@@ -555,12 +555,14 @@ class ScheduleTest(unittest.TestCase):
                 for removed_attr in (
                     "apply_all_btn", "offset_spin", "preset_btns", "output_lbl",
                     "day_enable_chks", "detail_enable_chk", "unassigned_only_chk",
-                    "detail_title_lbl", "group_search_edit", "add_groups_btn",
+                    "detail_title_lbl", "add_groups_btn",
                     "account_status_lbl", "tz_lbl", "auto_sync_chk", "refresh_btn",
                     "summary_lbl", "test_run_btn", "save_btn", "clear_all_btn",
                 ):
                     self.assertFalse(hasattr(win, removed_attr), removed_attr)
                 self.assertFalse(hasattr(sui, "AddRouteGroupsDialog"))
+                self.assertTrue(hasattr(win, "group_search_edit"))
+                self.assertTrue(win.group_search_edit.isClearButtonEnabled())
                 self.assertTrue(hasattr(win, "active_toggle_btn"))
                 self.assertTrue(bool(win.active_toggle_btn.property("active")))
                 self.assertEqual(win.active_toggle_btn.text(), "● 활성화")
@@ -578,6 +580,18 @@ class ScheduleTest(unittest.TestCase):
                 self.assertNotIn(":", win.day_meta_lbls["mon"].text())
                 self.assertEqual(set(win.displayed_groups), {"ICN-TAO", "ICN-DAD"})
                 self.assertFalse(win.clear_day_btn.isEnabled())
+
+                # 상단 검색 바 필터링 검증 (지역명/편명/미일치/초기화 및 불필요한 저장 미발생)
+                seq_before_search = win._edit_seq
+                win.group_search_edit.setText("다낭")
+                self.assertEqual(win.displayed_groups, ["ICN-DAD"])
+                win.group_search_edit.setText("KE843")
+                self.assertEqual(win.displayed_groups, ["ICN-TAO"])
+                win.group_search_edit.setText("없는노선")
+                self.assertEqual(win.displayed_groups, [])
+                win.group_search_edit.setText("")
+                self.assertEqual(set(win.displayed_groups), {"ICN-TAO", "ICN-DAD"})
+                self.assertEqual(win._edit_seq, seq_before_search)
 
                 # 그룹 카드 클릭(펼쳐보기) 시 세부 단일 노선 표시 및 접기 확인
                 self.assertTrue(win.group_detail_widgets["ICN-TAO"].isHidden())
@@ -599,9 +613,14 @@ class ScheduleTest(unittest.TestCase):
                 cb_all2 = win.move_combos["ICN-TAO"]
                 win._on_assign_combo_activated("ICN-TAO", cb_all2, cb_all2.findData("tue"))
 
-                # 요일 뷰에서 ICN-TAO만 표시, 펼침 상태 유지 및 다시 접기/clear_day_btn 활성 확인
+                # 요일 뷰에서 ICN-TAO만 표시, 검색 필터링, 펼침 상태 유지 및 다시 접기/clear_day_btn 활성 확인
                 win.select_day("mon")
                 self.assertEqual(win.displayed_groups, ["ICN-TAO"])
+                win.group_search_edit.setText("DAD")
+                self.assertEqual(win.displayed_groups, [])
+                win.group_search_edit.setText("칭다오")
+                self.assertEqual(win.displayed_groups, ["ICN-TAO"])
+                win.group_search_edit.setText("")
                 self.assertTrue(win.clear_day_btn.isEnabled())
                 self.assertFalse(win.group_detail_widgets["ICN-TAO"].isHidden())
                 self.assertEqual(win.group_expand_lbls["ICN-TAO"].text(), "▾")
