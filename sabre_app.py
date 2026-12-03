@@ -22,10 +22,12 @@ from PySide6.QtWidgets import (
 )
 
 import sabre_core as c
+import sabre_room as rm
 import sabre_schedule as sched
 import sabre_terminal as t
 import sabre_updater as u
 from sabre_manage import ManageWindow
+from sabre_room_ui import PinPromptDialog, RoomDialog, RoomHistoryDialog
 from sabre_schedule_ui import ScheduleWindow
 from sabre_ui import (
     BACKUP_DIR, BASE_DIR, CONFIG_PATH, FIELDS, MANAGE_COLS, ROUTES_PATH,
@@ -87,6 +89,7 @@ class App(QMainWindow):
     update_check_done_signal = Signal(bool, object, str)
     update_dl_progress_signal = Signal(int, int)
     update_dl_done_signal = Signal(object, str)
+    room_sync_done_signal = Signal(object, str, bool)
 
     def __init__(self):
         super().__init__()
@@ -97,6 +100,7 @@ class App(QMainWindow):
         self.resize(1120, 640)
         self.stop = threading.Event()
         self.pause = threading.Event()
+        self.room_mgr = rm.RoomManager(ROUTES_PATH, config_path=CONFIG_PATH)
         self.routes = c.load_routes(ROUTES_PATH)
         self._route_undo_stack: list[tuple[str, list[dict]]] = []
         self.session_cfg: dict | None = None
@@ -104,6 +108,8 @@ class App(QMainWindow):
         self.log_win: LogWindow | None = None
         self.manage_win: ManageWindow | None = None
         self.schedule_win: ScheduleWindow | None = None
+        self.room_win: RoomDialog | None = None
+        self.history_win: RoomHistoryDialog | None = None
         self.single_result_win: SingleDateResultDialog | None = None
         self._last_single_result: tuple[str, str] | None = None
         self._end_autofilled = False
@@ -111,6 +117,7 @@ class App(QMainWindow):
         self._exec_lock: c.ExecutionLock | None = None
         self._update_checking = False
         self._update_dl_dlg: QProgressDialog | None = None
+        self._room_sync_inflight = False
         self._force_quit = False
         self._tray_notified = False
         self._about_to_quit_connected = False
@@ -129,6 +136,7 @@ class App(QMainWindow):
         self.update_check_done_signal.connect(self._on_update_check_done)
         self.update_dl_progress_signal.connect(self._on_update_dl_progress)
         self.update_dl_done_signal.connect(self._on_update_dl_done)
+        self.room_sync_done_signal.connect(self._on_room_sync_done)
 
         self.build_menu()
         self.build_auto()
@@ -138,9 +146,17 @@ class App(QMainWindow):
             qapp.aboutToQuit.connect(self._cleanup_tray)
             self._about_to_quit_connected = True
         self.refresh_jobs()
+        self._refresh_room_ui()
+        self.room_sync_timer = QTimer(self)
+        self.room_sync_timer.setInterval(60_000)
+        self.room_sync_timer.timeout.connect(self._on_room_sync_timer)
         if os.environ.get("SABRE_NO_UPDATE_CHECK") != "1" and "unittest" not in sys.modules:
             QTimer.singleShot(300, self.check_expired_routes)
             QTimer.singleShot(1500, lambda: self.check_for_updates(manual=False))
+        if os.environ.get("SABRE_NO_ROOM_SYNC") != "1" and "unittest" not in sys.modules:
+            if self.room_mgr.is_room_mode():
+                QTimer.singleShot(500, lambda: self.sync_room_async(silent=True))
+            self.room_sync_timer.start()
 
     def build_menu(self) -> None:
         mb = self.menuBar()
@@ -175,6 +191,17 @@ class App(QMainWindow):
         self.backup_routes_action.setShortcut(QKeySequence("Ctrl+B"))
         self.backup_routes_action.triggered.connect(self.open_route_backup_settings)
         self.settings_menu.addAction(self.backup_routes_action)
+
+        self.settings_menu.addSeparator()
+        self.room_action = QAction("팀 노선 공유방 관리", self)
+        self.room_action.setShortcut(QKeySequence("Ctrl+G"))
+        self.room_action.triggered.connect(self.open_room_dialog)
+        self.settings_menu.addAction(self.room_action)
+
+        self.room_history_action = QAction("방 노선 변경 이력", self)
+        self.room_history_action.setShortcut(QKeySequence("Ctrl+H"))
+        self.room_history_action.triggered.connect(lambda: self.open_room_history_dialog())
+        self.settings_menu.addAction(self.room_history_action)
 
         self.settings_menu.addSeparator()
         self.schedule_action = QAction("주간 예약 실행 편성", self)
@@ -292,6 +319,16 @@ class App(QMainWindow):
         self.main_search_edit.setFixedWidth(260)
         self.main_search_edit.textChanged.connect(self.filter_job_cards)
 
+        self.room_btn = QPushButton("🏠 공유방")
+        self.room_btn.setObjectName("SmallBtn")
+        self.room_btn.setToolTip("팀 노선 공유방 (Ctrl+G)")
+        self.room_btn.clicked.connect(self.open_room_dialog)
+        self.room_sync_btn = QPushButton("🔄 동기화")
+        self.room_sync_btn.setObjectName("SmallBtn")
+        self.room_sync_btn.setToolTip("공유방 최신 노선 즉시 동기화")
+        self.room_sync_btn.clicked.connect(lambda: self.sync_room_now(show_up_to_date=True))
+        self.room_sync_btn.setVisible(False)
+
         self.folder_btn = QPushButton("폴더열기")
         self.folder_btn.setObjectName("SmallBtn")
         self.folder_btn.clicked.connect(self.open_output_dir)
@@ -303,6 +340,8 @@ class App(QMainWindow):
         head_lay.addSpacing(4)
         head_lay.addWidget(self.main_search_edit)
         head_lay.addStretch()
+        head_lay.addWidget(self.room_btn)
+        head_lay.addWidget(self.room_sync_btn)
         head_lay.addWidget(self.login_btn)
         head_lay.addWidget(self.folder_btn)
         head_lay.addWidget(self.all_toggle_btn)
@@ -351,6 +390,12 @@ class App(QMainWindow):
             self.manage_win.raise_()
             self.manage_win.activateWindow()
             return
+        if (
+            self.room_mgr.is_room_mode()
+            and os.environ.get("SABRE_NO_ROOM_SYNC") != "1"
+            and "unittest" not in sys.modules
+        ):
+            self.sync_room_async(silent=True)
         sorted_routes = sorted(self.routes, key=c.route_group, reverse=True)
         if sorted_routes != self.routes:
             self.routes = sorted_routes
@@ -403,21 +448,55 @@ class App(QMainWindow):
         if ans != QMessageBox.StandardButton.Yes:
             return 0
         drop = {idx for idx, _ in expired}
-        self.push_route_undo("만료 노선 삭제")
+        prev = deepcopy(self.routes)
+        self.push_route_undo("만료 노선 삭제", prev)
         self.routes = [r for i, r in enumerate(self.routes) if i not in drop]
-        self.save_routes_and_refresh()
+        self.save_routes_and_refresh(
+            action="expired_cleanup",
+            action_label="만료 노선 정리",
+            before_routes=prev,
+        )
         self.log(f"조회종료일 경과 노선 {len(expired)}건 삭제 완료")
         return len(expired)
 
     def open_route_backup_settings(self) -> None:
-        def _apply_restored(routes: list[dict]) -> None:
-            if self.routes != routes:
-                self.push_route_undo("백업 복원")
+        def _apply_restored(routes: list[dict]) -> bool:
+            prev = deepcopy(self.routes)
+            admin_pin: str | None = None
+            if self.room_mgr.is_room_mode():
+                pin_dlg = PinPromptDialog(
+                    self,
+                    title="백업 복원 방장 PIN 확인",
+                    message="공유방 전체 노선을 선택한 백업 시점으로 덮어씁니다.\n방장 PIN을 입력하세요.",
+                    submit_label="복원 실행",
+                )
+                if pin_dlg.exec() != QDialog.DialogCode.Accepted or not pin_dlg.result_pin:
+                    self.routes = prev
+                    self._save_routes_file()
+                    return False
+                admin_pin = pin_dlg.result_pin
             self.routes = routes
-            if self.manage_win is not None and self.manage_win.isVisible():
-                self.manage_win.refresh_table()
-            self.refresh_jobs()
-            self.log(f"노선 백업 복원 완료 ({len(routes)}개 노선)")
+            if self.room_mgr.is_room_mode():
+                ok = self.save_routes_and_refresh(
+                    action="snapshot_restore",
+                    action_label="백업 복원",
+                    before_routes=prev,
+                    admin_pin=admin_pin,
+                    force_replace=True,
+                )
+                if not ok:
+                    self.routes = prev
+                    self._save_routes_file()
+                    return False
+            else:
+                self._sync_schedules_with_routes()
+                if self.manage_win is not None and self.manage_win.isVisible():
+                    self.manage_win.refresh_table()
+                self.refresh_jobs()
+            if prev != self.routes:
+                self.push_route_undo("백업 복원", prev)
+            self.log(f"노선 백업 복원 완료 ({len(self.routes)}개 노선)")
+            return True
 
         dlg = RouteBackupDialog(self, ROUTES_PATH, BACKUP_DIR, CONFIG_PATH, on_restored=_apply_restored)
         dlg.exec()
@@ -736,6 +815,12 @@ class App(QMainWindow):
             self.showNormal()
         self.raise_()
         self.activateWindow()
+        if (
+            self.room_mgr.is_room_mode()
+            and os.environ.get("SABRE_NO_ROOM_SYNC") != "1"
+            and "unittest" not in sys.modules
+        ):
+            self.sync_room_async(silent=True)
 
     def start_instance_server(self, server_name: str = SINGLE_INSTANCE_KEY) -> bool:
         self._stop_instance_server()
@@ -812,8 +897,10 @@ class App(QMainWindow):
     def quit_app(self) -> None:
         self._force_quit = True
         self.stop.set()
+        if hasattr(self, "room_sync_timer"):
+            self.room_sync_timer.stop()
         self._release_execution_lock()
-        for win in (self.manage_win, self.schedule_win, self.log_win, self.single_result_win):
+        for win in (self.manage_win, self.schedule_win, self.log_win, self.single_result_win, self.room_win, self.history_win):
             if win is not None:
                 win.close()
         self._cleanup_tray()
@@ -838,8 +925,10 @@ class App(QMainWindow):
                 )
             return
         self.stop.set()
+        if hasattr(self, "room_sync_timer"):
+            self.room_sync_timer.stop()
         self._release_execution_lock()
-        for win in (self.manage_win, self.schedule_win, self.log_win, self.single_result_win):
+        for win in (self.manage_win, self.schedule_win, self.log_win, self.single_result_win, self.room_win, self.history_win):
             if win is not None and win.isVisible():
                 win.close()
         self._cleanup_tray()
@@ -1003,12 +1092,38 @@ class App(QMainWindow):
         if not self._route_undo_stack:
             return None
         label, snap = self._route_undo_stack.pop()
+        prev = deepcopy(self.routes)
         self.routes = deepcopy(snap)
-        self.save_routes_and_refresh()
+        ok = self.save_routes_and_refresh(
+            action="undo",
+            action_label=f"되돌리기 ({label})",
+            before_routes=prev,
+        )
+        if not ok:
+            self.routes = prev
+            self._save_routes_file()
+            self._route_undo_stack.append((label, snap))
+            return None
         self.log(f"노선 되돌리기 완료: {label} ({len(self.routes)}개 노선)")
         return label
 
-    def save_routes_and_refresh(self) -> None:
+    def _refresh_room_ui(self) -> None:
+        st = self.room_mgr.get_status()
+        active = st.get("activeRoom")
+        if st.get("mode") == "room" and active:
+            self.room_btn.setText(f"🏠 {active['roomName']} · {active['memberName']}")
+            self.room_sync_btn.setVisible(True)
+            self.room_history_action.setEnabled(True)
+        else:
+            self.room_btn.setText("🏠 공유방")
+            self.room_sync_btn.setVisible(False)
+            self.room_history_action.setEnabled(False)
+        if self.manage_win is not None and self.manage_win.isVisible() and hasattr(self.manage_win, "refresh_room_badge"):
+            self.manage_win.refresh_room_badge()
+
+    def apply_room_routes_change(self, routes: list[dict], *, log_msg: str = "") -> None:
+        self.routes = deepcopy(routes)
+        self._route_undo_stack.clear()
         self._save_routes_file()
         diff = self._sync_schedules_with_routes()
         if self.manage_win is not None and self.manage_win.isVisible():
@@ -1019,6 +1134,189 @@ class App(QMainWindow):
             else:
                 self.schedule_win.refresh_routes()
         self.refresh_jobs()
+        self._refresh_room_ui()
+        if log_msg:
+            self.log(log_msg)
+
+    def open_room_dialog(self) -> None:
+        if self.room_win is not None and self.room_win.isVisible():
+            self.room_win.refresh_state()
+            self.room_win.showNormal()
+            self.room_win.raise_()
+            self.room_win.activateWindow()
+            return
+        self.room_win = RoomDialog(self)
+        self.room_win.exec()
+        self._refresh_room_ui()
+
+    def open_room_history_dialog(self, parent: QWidget | None = None) -> None:
+        if not self.room_mgr.is_room_mode():
+            QMessageBox.information(parent or self, "안내", "공유방에 입장한 상태에서만 변경 이력을 조회할 수 있습니다.")
+            return
+        if self.history_win is not None and self.history_win.isVisible():
+            self.history_win.load_logs()
+            self.history_win.showNormal()
+            self.history_win.raise_()
+            self.history_win.activateWindow()
+            return
+        self.history_win = RoomHistoryDialog(self, parent=parent or self)
+        self.history_win.show()
+
+    def sync_room_now(self, *, parent: QWidget | None = None, show_up_to_date: bool = False) -> bool:
+        if not self.room_mgr.is_room_mode():
+            return False
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            res = self.room_mgr.sync_pull(timeout=8.0)
+        except rm.RoomAccessRevoked as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(parent or self, "입장 코드 만료", str(exc))
+            self.open_room_dialog()
+            return False
+        except Exception as exc:
+            QApplication.restoreOverrideCursor()
+            self.log(f"공유방 동기화 실패: {exc}")
+            QMessageBox.warning(parent or self, "동기화 실패", str(exc))
+            return False
+        finally:
+            if QApplication.overrideCursor() is not None:
+                QApplication.restoreOverrideCursor()
+
+        if res.get("changed"):
+            self.apply_room_routes_change(
+                res["routes"],
+                log_msg=f"공유방 최신 노선 동기화 완료 (v{res['rev']} · {res.get('updatedBy') or ''})",
+            )
+            if show_up_to_date:
+                QMessageBox.information(parent or self, "동기화 완료", f"최신 노선 목록(v{res['rev']}, {len(res['routes'])}개)을 불러왔습니다.")
+        else:
+            self._refresh_room_ui()
+            if show_up_to_date:
+                QMessageBox.information(parent or self, "동기화 확인", f"이미 최신 상태입니다 (v{res.get('rev', 1)}).")
+        return True
+
+    def sync_room_async(self, *, silent: bool = True) -> None:
+        if self._room_sync_inflight or not self.room_mgr.is_room_mode():
+            return
+        self._room_sync_inflight = True
+
+        def worker() -> None:
+            try:
+                res = self.room_mgr.sync_pull(timeout=6.0)
+                self.room_sync_done_signal.emit(res, "", silent)
+            except Exception as exc:
+                self.room_sync_done_signal.emit(None, str(exc), silent)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_room_sync_done(self, res: object, err: str, silent: bool) -> None:
+        self._room_sync_inflight = False
+        if err:
+            if not silent:
+                QMessageBox.warning(self, "동기화 실패", err)
+            return
+        if not isinstance(res, dict):
+            return
+        if res.get("changed"):
+            if self.manage_win is not None and self.manage_win.isVisible() and self.manage_win.edit_state:
+                self._refresh_room_ui()
+                self.log(f"공유방 새 변경 감지(v{res.get('rev')}) - 행 편집 완료 후 동기화하세요.")
+                return
+            self.apply_room_routes_change(
+                res["routes"],
+                log_msg=f"공유방 자동 동기화 반영 (v{res.get('rev')} · {res.get('updatedBy') or ''})",
+            )
+        else:
+            self._refresh_room_ui()
+
+    def _on_room_sync_timer(self) -> None:
+        if self._running or not self.room_mgr.is_room_mode():
+            return
+        if not (self.isVisible() or (self.manage_win is not None and self.manage_win.isVisible())):
+            return
+        self.sync_room_async(silent=True)
+
+    def save_routes_and_refresh(
+        self,
+        *,
+        action: str = "edit",
+        action_label: str = "노선 수정",
+        before_routes: list[dict] | None = None,
+        admin_pin: str | None = None,
+        force_replace: bool = False,
+        extra_note: str = "",
+    ) -> bool:
+        if self.room_mgr.is_room_mode():
+            prev = deepcopy(before_routes) if before_routes is not None else (
+                deepcopy(self._route_undo_stack[-1][1]) if self._route_undo_stack else deepcopy(self.routes)
+            )
+            try:
+                res = self.room_mgr.push_change(
+                    prev,
+                    self.routes,
+                    action=action,
+                    action_label=action_label,
+                    pin=admin_pin,
+                    force_replace=force_replace,
+                    extra_note=extra_note,
+                )
+                self.routes = res["routes"]
+                if res.get("merged"):
+                    self.log(f"공유방 동시 편집 자동 병합 완료 (v{res['rev']})")
+                elif res.get("log"):
+                    self.log(f"공유방 저장 완료 (v{res['rev']}): {res['log']['summary']}")
+            except rm.RoomPinError as exc:
+                QMessageBox.warning(self, "방장 PIN 오류", str(exc))
+                return False
+            except rm.RoomAccessRevoked as exc:
+                self._save_routes_file()
+                QMessageBox.warning(self, "입장 코드 만료", str(exc))
+                self.open_room_dialog()
+                return False
+            except rm.RoomMergeConflict as exc:
+                box = QMessageBox(self)
+                box.setWindowTitle("동시 편집 충돌")
+                box.setIcon(QMessageBox.Icon.Warning)
+                box.setText(f"{exc}\n\n어떤 내용으로 반영할까요?")
+                btn_mine = box.addButton("내 수정으로 덮어쓰기", QMessageBox.ButtonRole.AcceptRole)
+                btn_srv = box.addButton("서버 최신본 적용", QMessageBox.ButtonRole.DestructiveRole)
+                box.addButton("취소 (로컬만 임시 보관)", QMessageBox.ButtonRole.RejectRole)
+                box.exec()
+                clicked = box.clickedButton()
+                if clicked is btn_mine:
+                    return self.save_routes_and_refresh(
+                        action=action,
+                        action_label=action_label,
+                        before_routes=prev,
+                        admin_pin=admin_pin,
+                        force_replace=True,
+                        extra_note=extra_note or "충돌 시 내 수정 우선 덮어쓰기",
+                    )
+                if clicked is btn_srv:
+                    self.apply_room_routes_change(exc.remote_routes, log_msg=f"동시 편집 충돌: 서버 최신본(v{exc.remote_rev}) 적용")
+                    return True
+                self._save_routes_file()
+                return False
+            except Exception as exc:
+                self.log(f"공유방 서버 반영 실패 (로컬에 임시 저장됨): {exc}")
+                QMessageBox.warning(
+                    self,
+                    "서버 동기화 실패",
+                    f"공유방 서버에 반영하지 못해 이 PC 로컬에만 임시 저장되었습니다.\n\n사유: {exc}",
+                )
+
+        self._save_routes_file()
+        diff = self._sync_schedules_with_routes()
+        if self.manage_win is not None and self.manage_win.isVisible():
+            self.manage_win.refresh_table()
+        if self.schedule_win is not None and self.schedule_win.isVisible():
+            if diff and diff.get("changed"):
+                self.schedule_win.reload_all()
+            else:
+                self.schedule_win.refresh_routes()
+        self.refresh_jobs()
+        self._refresh_room_ui()
+        return True
 
     def _logs_dir(self) -> Path:
         return Path(CONFIG_PATH).parent / "logs"
@@ -1109,6 +1407,20 @@ class App(QMainWindow):
             self.login_done_signal.emit()
 
     def start_run(self) -> None:
+        if (
+            self.room_mgr.is_room_mode()
+            and os.environ.get("SABRE_NO_ROOM_SYNC") != "1"
+            and "unittest" not in sys.modules
+        ):
+            try:
+                res = self.room_mgr.sync_pull(timeout=3.5)
+                if res.get("changed"):
+                    self.apply_room_routes_change(
+                        res["routes"],
+                        log_msg=f"조회 시작 전 공유방 최신 노선 반영 (v{res['rev']})",
+                    )
+            except Exception as exc:
+                self.log(f"공유방 사전 동기화 건너뜀 (로컬 캐시 사용): {exc}")
         jobs = self.selected_jobs()
         if not jobs:
             QMessageBox.information(self, "안내", "조회할 노선그룹 · 항공일수를 선택하세요.")

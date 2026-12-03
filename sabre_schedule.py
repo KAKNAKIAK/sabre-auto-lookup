@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import sabre_core as c
+import sabre_room as rm
 import sabre_terminal as t
 
 BASE_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
@@ -1105,6 +1106,15 @@ def run_scheduled_day(
     target_groups = [str(g).strip().upper() for g in (day_cfg.get("groups") or []) if str(g).strip()]
     if not target_groups:
         return finish_error("config_error", f"{DAY_BY_ID[did]['full_ko']}에 배정된 노선 그룹이 없습니다.")
+
+    try:
+        room_mgr = rm.RoomManager(routes_path, config_path=config_path)
+        if room_mgr.is_room_mode():
+            sync_res = room_mgr.sync_pull(timeout=4.0)
+            if sync_res.get("changed"):
+                write_log(f"[공유방] 최신 노선 동기화 완료 (v{sync_res.get('rev')})")
+    except Exception as exc:
+        write_log(f"[공유방] 사전 동기화 건너뜀(로컬 캐시 사용): {exc}")
 
     routes = c.load_routes(routes_path)
     grouped = c.group_routes(routes)

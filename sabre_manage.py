@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 import sabre_core as c
 import sabre_terminal as t
+from sabre_room_ui import PinPromptDialog
 from sabre_ui import (
     BASE_DIR, COL_WIDTHS, ENABLED_CHOICES, FARE_CHOICES, FIELDS,
     MANAGE_COLS, MANAGE_HEADERS, EndDatePreviewDialog, bind_alt_enter,
@@ -152,11 +153,23 @@ class ManageWindow(QDialog):
         self.undo_btn.setEnabled(False)
         self.undo_btn.setToolTip("되돌릴 노선 변경 이력이 없습니다. (Ctrl+Z)")
         self.undo_btn.clicked.connect(self.undo_routes)
+        self.room_badge_btn = QPushButton("🏠 공유방")
+        self.room_badge_btn.setObjectName("SmallBtn")
+        self.room_badge_btn.clicked.connect(self.app.open_room_dialog)
+        self.sync_btn = QPushButton("🔄 동기화")
+        self.sync_btn.setObjectName("SmallBtn")
+        self.sync_btn.clicked.connect(lambda: self.app.sync_room_now(parent=self, show_up_to_date=True))
+        self.history_btn = QPushButton("📋 변경 이력")
+        self.history_btn.setObjectName("SmallBtn")
+        self.history_btn.clicked.connect(lambda: self.app.open_room_history_dialog(parent=self))
         self.count_lbl = QLabel()
         self.count_lbl.setObjectName("SummaryPill")
         top.addWidget(search_lbl)
         top.addWidget(self.search_edit)
         top.addWidget(self.undo_btn)
+        top.addWidget(self.room_badge_btn)
+        top.addWidget(self.sync_btn)
+        top.addWidget(self.history_btn)
         top.addStretch()
         top.addWidget(self.count_lbl)
         lay.addLayout(top)
@@ -352,6 +365,21 @@ class ManageWindow(QDialog):
         total = len(self.app.routes)
         self.count_lbl.setText(f"검색 {shown} / {total}개" if query.strip() else f"총 {total}개")
         self._refresh_undo_btn()
+        self.refresh_room_badge()
+
+    def refresh_room_badge(self) -> None:
+        if not hasattr(self, "room_badge_btn"):
+            return
+        st = self.app.room_mgr.get_status()
+        active = st.get("activeRoom")
+        if st.get("mode") == "room" and active:
+            self.room_badge_btn.setText(f"🏠 {active['roomName']} · {active['memberName']}")
+            self.sync_btn.setVisible(True)
+            self.history_btn.setVisible(True)
+        else:
+            self.room_badge_btn.setText("🏠 공유방")
+            self.sync_btn.setVisible(False)
+            self.history_btn.setVisible(False)
 
     def _refresh_undo_btn(self) -> None:
         can_undo = self.app.can_undo_routes()
@@ -606,7 +634,11 @@ class ManageWindow(QDialog):
                 self.search_edit.blockSignals(False)
         if self.app.routes != before:
             self.app.push_route_undo("붙여넣기", before)
-        self.app.save_routes_and_refresh()
+        self.app.save_routes_and_refresh(
+            action="paste",
+            action_label="붙여넣기",
+            before_routes=before,
+        )
         if 0 <= anchor_r < self.table.rowCount() and 0 <= anchor_c < len(MANAGE_COLS):
             self.table.setCurrentCell(anchor_r, anchor_c)
             item = self.table.item(anchor_r, anchor_c)
@@ -750,18 +782,28 @@ class ManageWindow(QDialog):
             QMessageBox.critical(self, "입력 오류", str(exc))
             return False
         self.cancel_row_edit()
+        before = deepcopy(self.app.routes)
         if index is None:
-            self.app.push_route_undo("노선 추가")
+            self.app.push_route_undo("노선 추가", before)
             self.app.routes.append(route)
             if self.search_edit.text().strip() and not matches_route_query(route, self.search_edit.text()):
                 self.search_edit.blockSignals(True)
                 self.search_edit.setText("")
                 self.search_edit.blockSignals(False)
+            self.app.save_routes_and_refresh(
+                action="add",
+                action_label="노선 추가",
+                before_routes=before,
+            )
         else:
             if self.app.routes[index] != route:
-                self.app.push_route_undo("노선 수정")
+                self.app.push_route_undo("노선 수정", before)
             self.app.routes[index] = route
-        self.app.save_routes_and_refresh()
+            self.app.save_routes_and_refresh(
+                action="edit",
+                action_label="노선 수정",
+                before_routes=before,
+            )
         return True
 
     def copy_route_row(self) -> None:
@@ -774,9 +816,14 @@ class ManageWindow(QDialog):
             return
         src = self.app.routes[idx]
         new_idx = idx + 1
-        self.app.push_route_undo("노선 복사")
+        before = deepcopy(self.app.routes)
+        self.app.push_route_undo("노선 복사", before)
         self.app.routes.insert(new_idx, {**src, "days": list(src["days"])})
-        self.app.save_routes_and_refresh()
+        self.app.save_routes_and_refresh(
+            action="copy",
+            action_label="노선 복사",
+            before_routes=before,
+        )
         for r in range(self.table.rowCount()):
             if self._row_route_index(r) == new_idx:
                 self.table.selectRow(r)
@@ -793,9 +840,14 @@ class ManageWindow(QDialog):
             return
         ans = QMessageBox.question(self, "삭제", "선택한 노선을 삭제할까요?")
         if ans == QMessageBox.StandardButton.Yes:
-            self.app.push_route_undo("노선 삭제")
+            before = deepcopy(self.app.routes)
+            self.app.push_route_undo("노선 삭제", before)
             del self.app.routes[idx]
-            self.app.save_routes_and_refresh()
+            self.app.save_routes_and_refresh(
+                action="delete",
+                action_label="노선 삭제",
+                before_routes=before,
+            )
 
     def export_csv(self) -> None:
         if self.edit_state and not self.commit_row_edit():
@@ -829,10 +881,33 @@ class ManageWindow(QDialog):
         )
         if ans != QMessageBox.StandardButton.Yes:
             return
-        if self.app.routes != routes:
-            self.app.push_route_undo("CSV 불러오기")
+        admin_pin: str | None = None
+        if self.app.room_mgr.is_room_mode():
+            pin_dlg = PinPromptDialog(
+                self,
+                title="CSV 전체 덮어쓰기 방장 PIN 확인",
+                message=f"공유방의 전체 노선을 CSV({len(routes)}개)로 교체합니다.\n방장 PIN을 입력하세요.",
+                submit_label="덮어쓰기 실행",
+            )
+            if pin_dlg.exec() != QDialog.DialogCode.Accepted or not pin_dlg.result_pin:
+                return
+            admin_pin = pin_dlg.result_pin
+        before = deepcopy(self.app.routes)
         self.app.routes = routes
-        self.app.save_routes_and_refresh()
+        ok = self.app.save_routes_and_refresh(
+            action="csv_import",
+            action_label="CSV 불러오기",
+            before_routes=before,
+            admin_pin=admin_pin,
+            force_replace=True,
+        )
+        if not ok:
+            self.app.routes = before
+            self.refresh_table()
+            return
+        if before != self.app.routes:
+            self.app.push_route_undo("CSV 불러오기", before)
+            self._refresh_undo_btn()
         QMessageBox.information(self, "완료", f"{len(routes)}개 노선을 반영했습니다.")
 
     def start_end_date_update(self, explicit_indices: list[int] | None = None) -> None:
@@ -917,7 +992,11 @@ class ManageWindow(QDialog):
                     self.app.routes[idx]["endDate"] = new_end
             if self.app.routes != before:
                 self.app.push_route_undo("최종 조회일 업데이트", before)
-            self.app.save_routes_and_refresh()
+            self.app.save_routes_and_refresh(
+                action="end_date_update",
+                action_label="최종 조회일 업데이트",
+                before_routes=before,
+            )
             msg = f"최종 조회일 {len(dlg.selected_updates)}건 반영 완료"
             self.probe_status_lbl.setText(msg)
             self.app.log(msg)

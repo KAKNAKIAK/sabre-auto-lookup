@@ -8,7 +8,7 @@ a = Analysis(
         ('assets\\sabre_icon.ico', 'assets'),
         ('assets\\sabre_icon.png', 'assets'),
     ],
-    hiddenimports=['sabre_core', 'sabre_terminal', 'sabre_ui', 'sabre_manage', 'sabre_updater', 'sabre_schedule', 'sabre_schedule_ui'],
+    hiddenimports=['sabre_core', 'sabre_terminal', 'sabre_ui', 'sabre_manage', 'sabre_updater', 'sabre_schedule', 'sabre_schedule_ui', 'sabre_room', 'sabre_room_ui'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

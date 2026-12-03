@@ -1065,7 +1065,8 @@ class RouteBackupDialog(QDialog):
             QMessageBox.critical(self, "복원 오류", str(exc))
             return
         if self.on_restored:
-            self.on_restored(routes)
+            if self.on_restored(routes) is False:
+                return
         self.refresh_list()
         QMessageBox.information(self, "복원 완료", f"{len(routes)}개 노선을 복원했습니다.")
 

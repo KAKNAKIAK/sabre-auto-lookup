@@ -990,10 +990,13 @@ class CoreTest(unittest.TestCase):
             self.assertEqual((gui.max_action.text(), gui.max_action.shortcut().toString()), ("최대화", "Alt+Enter"))
             self.assertEqual((gui.quit_action.text(), gui.quit_action.shortcut().toString()), ("끝내기", "Ctrl+Q"))
             settings_items = [a for a in gui.settings_menu.actions() if not a.isSeparator()]
-            self.assertEqual([a.text() for a in settings_items], ["로그인 정보", "엑셀 저장 경로", "조회 노선 관리", "노선 백업 관리", "주간 예약 실행 편성"])
+            self.assertEqual(
+                [a.text() for a in settings_items],
+                ["로그인 정보", "엑셀 저장 경로", "조회 노선 관리", "노선 백업 관리", "팀 노선 공유방 관리", "방 노선 변경 이력", "주간 예약 실행 편성"],
+            )
             self.assertEqual(
                 [a.shortcut().toString() for a in settings_items],
-                ["Ctrl+L", "Ctrl+E", "Ctrl+R", "Ctrl+B", "Ctrl+T"],
+                ["Ctrl+L", "Ctrl+E", "Ctrl+R", "Ctrl+B", "Ctrl+G", "Ctrl+H", "Ctrl+T"],
             )
             dlg = app_mod.LoginDialog(gui, saved_cfg={"agentId": "4028", "password": "secret", "pcc": "R4D8", "remember": True}, submit_label="저장")
             self.assertIn("4**8", dlg.saved_summary_text)

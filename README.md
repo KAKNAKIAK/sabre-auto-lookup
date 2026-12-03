@@ -6,6 +6,7 @@ Sabre Red Web(`srw.sabre.com`)에서 실시간 `WPNCB` 왕복 최저가 기본�
 
 ## 핵심 특징
 
+- **v1.0.17** — 팀 노선 공유방(Firebase) 추가: 부서/방 이름만으로 간편 입장, 방 생성 시 현재 로컬 노선 자동 업로드, 3-way 병합, 방장 PIN 보호, 변경 이력·시점 복원 및 CLI/GUI 동기화(`sabre_room.py` / `sabre_room_ui.py`). 전용 Firebase 프로젝트(`sabre-lookup-nt2026`, `asia-northeast3`) 내장, 라이브 스모크 23개 및 자동 테스트 63/63 통과.
 - **v1.0.16** — 주간 예약 실행 편성(`ScheduleWindow`) 상단 2줄(`수화물포함조회` 오른쪽)에 노선 그룹 실시간 검색 바(`group_search_edit`, 지우기 버튼 포함) 추가: 전체·미배정·요일별 보기에서 노선그룹·지역명·공항·항공사·편명 기준 즉시 필터링. 자동 테스트 58/58 통과.
 - **v1.0.15** — 주간 예약 실행 편성(`ScheduleWindow`) UI·자동화 전면 개편(전 요일 공통 조건 일괄 적용, 배정 요일 전체 선택/해제, `노선 자동 배정`, 초록/빨강 `● 활성화`/`● 비활성화` 마스터 토글, `전체 (n) | 미배정 (n) | 요일 비우기`, 그룹 카드 클릭 시 세부 단일 노선 펼쳐보기, 백그라운드 자동 저장·작업 스케줄러 동기화 및 경합 방지, 노선 추가·삭제 자동 반영) 및 `조회 노선 관리` 다단계 되돌리기(`↩ 되돌리기 (Ctrl+Z)`, CLI `--undo-routes`) 추가. 자동 테스트 58/58 통과.
 - **v1.0.14** — 메인 툴바 정지 버튼(`stop_btn`) 둥근 모서리·흰색 `■` 아이콘 디자인 개선 및 실행 로그(`LogWindow`) 하단 `결과 다시보기` 버튼 추가(닫았던 최근 단건 일정 조회 결과 팝업 재표시, 로그 비우기 후에도 유지).
@@ -29,6 +30,7 @@ Sabre Red Web(`srw.sabre.com`)에서 실시간 `WPNCB` 왕복 최저가 기본�
 | `세이버자동조회_실행.bat` | `pythonw.exe`로 GUI 실행 후 CMD 즉시 종료 |
 | `sabre_app.py` | PySide6 GUI (`자동조회` + 메뉴바 `예약 실행` + `--run-schedule` 무창 실행 진입점) |
 | `sabre_schedule.py` | 주간 예약 편성(월~일 노선 그룹 분배)·Windows 작업 스케줄러 연동·실행 공통 계층 |
+| `sabre_room.py` / `sabre_room_ui.py` | 팀 노선 공유방 상태·Firestore REST 백엔드·3-way 병합·PIN·변경 이력 및 GUI 대화상자 |
 | `sabre_schedule_ui.py` | 주간 예약 편성 창(`ScheduleWindow`) 및 실행 결과·로그 조회 창 |
 | `sabre_cli.py` | AI 에이전트·배치·예약 관리용 CLI (`stderr`=진행 로그, `stdout`=JSON 요약) |
 | `sabre_terminal.py` | Chrome 9223 CDP 연결, 자동 로그인, 내부 API(`NGV://POS/SEND`) 및 조회 엔진 |
@@ -53,6 +55,13 @@ Sabre Red Web(`srw.sabre.com`)에서 실시간 `WPNCB` 왕복 최저가 기본�
 7. 상단 메뉴 `설정 > 주간 예약 실행 편성`(`Ctrl+T`)을 열면 기본으로 `전체 (n)` 화면이 표시됩니다. 상단 공통 조건 카드의 1줄(실행 시각·배정 요일 월~일·`전체 선택`/`전체 해제`·우측 초록 `● 활성화`/빨강 `● 비활성화` 토글), 2줄(조회 기간·`수화물포함조회`·노선 그룹 실시간 검색 바)을 설정할 수 있으며, 토글 버튼으로 요일별 배정 노선은 그대로 둔 채 전체 예약 실행을 켜고 끌 수 있습니다. `조회 노선 관리`에서 노선을 추가·삭제하면 예약 편성에도 자동으로 반영되며, 노선 수정·복사·삭제·붙여넣기·CSV 불러오기 후에는 상단 `↩ 되돌리기 (Ctrl+Z)` 버튼 또는 `Ctrl+Z`로 이전 상태로 되돌릴 수 있습니다. 주간 예약 편성 하단 좌측 패널 상단의 `전체 (n) | 미배정 (n) | 요일 비우기 | 노선 자동 배정`과 요일별 카드를 통해 전체·미배정·요일별 배정 노선을 전환하고(`요일 비우기`는 요일 선택 시에만 활성화, `노선 자동 배정`은 체크한 요일에 전체 노선 균등 분배), 노선별 `요일 배정/추가/이동...` 드롭다운 및 `제외`로 배정을 관리합니다(타 요일 중복 배정 허용). 변경 내용은 `sabre-schedules.json` 저장과 Windows 작업 스케줄러 등록·해제가 백그라운드에서 자동으로 동기화되므로 별도 저장 버튼 없이 `[결과·로그 보기]`·`[닫기]`만 사용하면 됩니다. `주간 예약 실행 편성`·`조회 노선 관리` 팝업에서는 `Ctrl+Q`로 팝업창만 닫을 수 있습니다.
 8. 메인 창 닫기(`X`) 버튼을 누르면 프로그램이 종료되지 않고 작업 표시줄에서 숨겨져 Windows 시스템 트레이에서 백그라운드로 계속 실행됩니다. 트레이 아이콘을 클릭·더블클릭하거나 우클릭 메뉴의 `열기`를 누르면 창이 복원되며, `Ctrl+Q`(`파일 > 끝내기`) 또는 트레이 우클릭 메뉴의 `종료`를 누르면 트레이 아이콘을 정리하고 완전히 종료합니다.
 
+### 2. 팀 노선 공유방 (GUI)
+
+1. 상단 `🏠 공유방` 버튼 또는 `설정 > 팀 노선 공유방 관리`(`Ctrl+G`)에서 새 방을 만들 때 `부서 이름`, `내 이름`, `방장 PIN`(숫자 4~6자리)을 입력합니다. 기본값은 현재 로컬 노선을 함께 올리는 방식이며, 빈 방 생성도 선택할 수 있습니다.
+2. 다른 PC는 별도 입장 코드 없이 **[방 들어가기]** 탭에서 `부서/방 이름`과 본인 이름만 입력하면 바로 참여합니다. 참여·전환·즉시 동기화 시 해당 방의 노선이 현재 `sabre-routes.json`에 적용되며, 방을 나가면 최초 참여 전의 로컬 노선 백업으로 복귀합니다.
+3. 두 PC가 같은 기준 버전에서 각각 변경한 경우 서로 다른 노선의 추가·수정·삭제는 3-way 병합합니다. 같은 노선을 서로 다르게 수정하면 자동으로 덮어쓰지 않고 충돌 선택 창을 띄웁니다.
+4. 변경 이력에는 작성자, 시각, 동작과 필드별 차이가 남습니다. 선택 시점 복원, CSV 전체 덮어쓰기, PIN 변경, 방 영구 삭제는 방장 PIN 확인이 필요합니다.
+5. 전용 Firebase 프로젝트(`sabre-lookup-nt2026`) 공개 설정이 내장되어 있어 별도 설정 없이 바로 사용할 수 있습니다.
 ### 2. AI 에이전트 / 명령줄 (CLI)
 
 ```powershell
@@ -77,6 +86,16 @@ python -X utf8 sabre_cli.py --pause
 python -X utf8 sabre_cli.py --status
 python -X utf8 sabre_cli.py --resume
 
+# 팀 노선 공유방 상태·생성·참여·동기화·이력 (stdout JSON)
+python -X utf8 sabre_cli.py --room-status
+python -X utf8 sabre_cli.py --room-create "동남아2팀" --room-member "홍길동" --room-pin 1234
+python -X utf8 sabre_cli.py --room-join "동남아2팀" --room-member "김민수"
+python -X utf8 sabre_cli.py --room-sync
+python -X utf8 sabre_cli.py --room-logs --room-limit 50 --room-actor "김민수"
+# 아래 위험 작업은 방장 PIN 필요
+python -X utf8 sabre_cli.py --room-restore <logId> --room-pin 1234
+python -X utf8 sabre_cli.py --room-change-pin 5678 --room-pin 1234
+python -X utf8 sabre_cli.py --room-delete --room-pin 5678
 # 주간 예약 편성 조회·설정·실행·결과·해제 (시각·조회기간·수화물 조건은 전 요일 동일 적용)
 python -X utf8 sabre_cli.py --schedule-list
 python -X utf8 sabre_cli.py --schedule-set all --schedule-time 08:30 --schedule-period auto --schedule-offset 3 --baggage
@@ -113,6 +132,7 @@ CLI 일시정지·재개는 GUI와 동일한 공통 엔진을 사용합니다. �
 
 - 같은 Sabre 계정(`4028`)은 호스트 터미널 회선(LNIATA)을 공유하므로 **반드시 1개 인스턴스만 실행**해야 합니다. `Area A~F` 동시 병렬 실행은 Sabre 호스트가 `PREVIOUS ENTRY ACTIVE`로 차단하고 여정이 섞이므로 금지합니다.
 - 세션 만료 시 Okta Verify 푸시 승인은 휴대폰에서 직접 눌러야 합니다.
+- 공유방의 `sabre-config.json`(Firebase 설정 포함 가능)과 `sabre-room-state.json`(로컬 세션·참여 방 상태)은 `.gitignore` 대상입니다. 실제 PIN·입장 코드·토큰·설정값을 문서, 로그, 커밋에 남기지 마세요. PIN은 숫자 4~6자리 형식으로만 받고 PBKDF2-SHA256 검증값으로 처리합니다.
 - 일시정지는 현재 실행 안에서 이어서 조회합니다. 빨간 정사각형 정지 버튼으로 종료한 뒤 다시 조회하려면 상단 `시작일`을 마지막 저장 다음 날짜로 맞춰 실행하세요.
 
 ## 검증 명령
@@ -120,5 +140,5 @@ CLI 일시정지·재개는 GUI와 동일한 공통 엔진을 사용합니다. �
 ```powershell
 $env:PYTHONUTF8 = "1"
 $env:QT_QPA_PLATFORM = "offscreen"
-python -m unittest -v test_sabre_core test_sabre_cli test_sabre_schedule
+python -m unittest -v test_sabre_core test_sabre_cli test_sabre_schedule test_sabre_room
 ```

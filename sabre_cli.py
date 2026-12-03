@@ -16,6 +16,7 @@ from typing import Any
 from openpyxl import load_workbook
 
 import sabre_core as c
+import sabre_room as rm
 import sabre_schedule as sched
 import sabre_terminal as t
 
@@ -237,6 +238,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--schedule-clear", action="store_true", help="이 프로그램의 모든 요일 예약 작업 해제")
     ap.add_argument("--schedule-run", help="지정 요일(mon~sun 또는 월~일) 예약 즉시 실행")
     ap.add_argument("--schedule-status", nargs="?", const="", default=None, help="요일별 예약 실행 결과 조회")
+    ap.add_argument("--room-status", action="store_true", help="현재 팀 노선 공유방 연결 상태 및 저장된 방 목록 JSON 출력")
+    ap.add_argument("--room-create", help="새 부서 노선 공유방 생성 (부서/방 이름)")
+    ap.add_argument("--room-join", help="부서/방 이름으로 공유방 참여")
+    ap.add_argument("--room-switch", help="저장된 다른 부서 공유방으로 전환 (방 ID 또는 이름)")
+    ap.add_argument("--room-member-set", help="현재 공유방에서 사용할 내 표시 이름 변경")
+    ap.add_argument("--room-leave", action="store_true", help="현재 공유방에서 나가고 로컬 전용 모드로 복귀")
+    ap.add_argument("--room-sync", action="store_true", help="현재 공유방 최신 노선 즉시 동기화")
+    ap.add_argument("--room-logs", action="store_true", help="현재 공유방 노선 변경 이력(작성자·상세 diff) 조회")
+    ap.add_argument("--room-restore", help="지정 변경 이력(logId) 시점으로 공유방 노선 복원 (방장 PIN 필요)")
+    ap.add_argument("--room-change-pin", help="방장 PIN 변경 (새 PIN, --room-pin으로 기존 PIN 전달)")
+    ap.add_argument("--room-delete", action="store_true", help="현재 공유방 영구 삭제 (방장 PIN 필요)")
+    ap.add_argument("--room-member", help="방 생성/입장 시 사용할 작성자 표시 이름")
+    ap.add_argument("--room-pin", help="방장 PIN 번호 (숫자 4~6자리)")
+    ap.add_argument("--room-limit", type=int, default=50, help="--room-logs 조회 최대 건수 (기본 50)")
+    ap.add_argument("--room-actor", help="--room-logs 작성자 이름 필터")
+    ap.add_argument("--no-seed-routes", action="store_true", help="--room-create 시 기존 로컬 노선을 가져오지 않고 빈 방으로 생성")
     args = ap.parse_args(argv)
 
     if args.pause or args.resume:
@@ -248,7 +265,11 @@ def main(argv: list[str] | None = None) -> int:
                 args.schedule_auto_assign is not None, args.schedule_sync_routes,
                 args.schedule_auto_sync, args.no_schedule_auto_sync,
                 args.schedule_add_groups, args.schedule_remove_groups, args.schedule_move_to,
-                args.schedule_clear, args.schedule_run, args.schedule_status is not None, args.undo_routes)):
+                args.schedule_clear, args.schedule_run, args.schedule_status is not None, args.undo_routes,
+                args.room_status, args.room_create, args.room_join, args.room_switch,
+                args.room_member_set, args.room_leave, args.room_sync, args.room_logs,
+                args.room_restore, args.room_change_pin, args.room_delete,
+                args.room_member, args.room_pin, args.room_actor, args.no_seed_routes)):
             ap.error("--pause/--resume는 다른 실행 옵션과 함께 사용할 수 없습니다.")
         result = request_pause(args.pause)
         _emit(result)
@@ -270,27 +291,46 @@ def main(argv: list[str] | None = None) -> int:
 
     routes_path = resolve_routes_path(args.routes)
 
+    if any((args.room_status, args.room_create, args.room_join, args.room_switch,
+            args.room_member_set, args.room_leave, args.room_sync, args.room_logs,
+            args.room_restore, args.room_change_pin, args.room_delete)):
+        return _handle_room_cli(args, routes_path)
+
     if args.undo_routes:
         backup_dir = routes_path.parent / "backups"
+        prev_routes = c.load_routes(routes_path)
         try:
             res = c.undo_latest_route_backup(routes_path, backup_dir)
         except (OSError, ValueError) as exc:
             _emit({"ok": False, "error": str(exc)})
             return 1
-        schedules_path = routes_path.parent / "sabre-schedules.json"
-        if schedules_path.exists():
-            current = sched.load_schedules(schedules_path)
-            updated, diff = sched.sync_routes_into_schedules(res["routes"], current)
-            if diff.get("changed"):
-                be = sched.TaskSchedulerBackend()
-                spec = sched.resolve_runner_spec(schedules_path.parent, task_folder=be.task_folder)
-                sched.save_and_sync_schedules(updated, schedules_path=schedules_path, backend=be, runner_spec=spec)
-        _emit({
+        final_routes = res["routes"]
+        room_rev = None
+        mgr = _build_room_manager(routes_path)
+        if mgr.is_room_mode():
+            try:
+                push_res = mgr.push_change(
+                    prev_routes,
+                    final_routes,
+                    action="undo",
+                    action_label="노선 되돌리기 (CLI)",
+                )
+                final_routes = push_res["routes"]
+                room_rev = push_res.get("rev")
+                c.save_routes(routes_path, final_routes)
+            except Exception as exc:
+                _emit({"ok": False, "error": f"로컬은 복원되었으나 공유방 반영에 실패했습니다: {exc}"})
+                return 1
+        _sync_schedules_file(routes_path, final_routes)
+        out_payload = {
             "ok": True,
             "routesPath": str(routes_path),
             "restoredFrom": res["restoredFrom"],
-            "routeCount": len(res["routes"]),
-        })
+            "routeCount": len(final_routes),
+        }
+        if room_rev is not None:
+            out_payload["roomRev"] = room_rev
+        _emit(out_payload)
         return 0
 
     if (args.schedule_list or args.schedule_set or args.schedule_enable_day
@@ -301,7 +341,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.schedule_run:
         return _handle_schedule_run_cli(args, routes_path)
 
-    routes = c.load_routes(routes_path)
     log_fp = None
     if args.log_file:
         Path(args.log_file).parent.mkdir(parents=True, exist_ok=True)
@@ -313,6 +352,18 @@ def main(argv: list[str] | None = None) -> int:
         if log_fp is not None:
             log_fp.write(line + "\n")
             log_fp.flush()
+
+    if not args.routes:
+        mgr = _build_room_manager(routes_path)
+        if mgr.is_room_mode():
+            try:
+                sync_res = mgr.sync_pull(timeout=4.0)
+                if sync_res.get("changed"):
+                    _sync_schedules_file(routes_path, sync_res["routes"])
+            except Exception as exc:
+                log(f"공유방 동기화 건너뜀(로컬 캐시 사용): {exc}")
+
+    routes = c.load_routes(routes_path)
 
     if args.list:
         grouped = c.group_routes(routes)
@@ -519,6 +570,111 @@ def main(argv: list[str] | None = None) -> int:
         exec_lock.release()
         if log_fp is not None:
             log_fp.close()
+
+
+def _build_room_manager(routes_path: Path) -> rm.RoomManager:
+    cfg_p = routes_path.parent / "sabre-config.json"
+    if not cfg_p.exists():
+        cfg_p = CONFIG_PATH
+    return rm.RoomManager(routes_path, config_path=cfg_p)
+
+
+def _sync_schedules_file(routes_path: Path, routes: list[dict]) -> None:
+    schedules_path = routes_path.parent / "sabre-schedules.json"
+    if not schedules_path.exists():
+        return
+    current = sched.load_schedules(schedules_path)
+    updated, diff = sched.sync_routes_into_schedules(routes, current)
+    if diff.get("changed"):
+        be = sched.TaskSchedulerBackend()
+        spec = sched.resolve_runner_spec(schedules_path.parent, task_folder=be.task_folder)
+        sched.save_and_sync_schedules(updated, schedules_path=schedules_path, backend=be, runner_spec=spec)
+
+
+def _handle_room_cli(args: argparse.Namespace, routes_path: Path) -> int:
+    mgr = _build_room_manager(routes_path)
+    try:
+        if args.room_status:
+            _emit({"ok": True, **mgr.get_status()})
+            return 0
+        if args.room_create:
+            if not args.room_member:
+                raise rm.RoomError("--room-create 사용 시 --room-member <이름>이 필요합니다.")
+            if not args.room_pin:
+                raise rm.RoomPinError("--room-create 사용 시 --room-pin <4~6자리>가 필요합니다.")
+            res = mgr.create_room(
+                args.room_create,
+                args.room_member,
+                args.room_pin,
+                seed_from_local=not args.no_seed_routes,
+            )
+            _sync_schedules_file(routes_path, res["routes"])
+            _emit({"ok": True, "room": res["room"], "roomName": res["room"]["roomName"], "routeCount": len(res["routes"]), "log": res["log"]})
+            return 0
+        if args.room_join:
+            if not args.room_member:
+                raise rm.RoomError("--room-join 사용 시 --room-member <이름>이 필요합니다.")
+            res = mgr.join_room(args.room_join, args.room_member)
+            _sync_schedules_file(routes_path, res["routes"])
+            _emit({"ok": True, "room": res["room"], "routeCount": len(res["routes"])})
+            return 0
+        if args.room_switch:
+            res = mgr.switch_room(args.room_switch)
+            _sync_schedules_file(routes_path, res["routes"])
+            _emit({"ok": True, "room": res["room"], "routeCount": len(res["routes"])})
+            return 0
+        if args.room_member_set:
+            res = mgr.update_member_name(args.room_member_set)
+            _emit(res)
+            return 0
+        if args.room_leave:
+            res = mgr.leave_room()
+            _sync_schedules_file(routes_path, res["routes"])
+            _emit({"ok": True, "wasRoom": res["wasRoom"], "routeCount": len(res["routes"])})
+            return 0
+        if args.room_sync:
+            res = mgr.sync_pull()
+            if res.get("changed"):
+                _sync_schedules_file(routes_path, res["routes"])
+            _emit({
+                "ok": True,
+                "mode": res["mode"],
+                "changed": res.get("changed", False),
+                "rev": res.get("rev"),
+                "routeCount": len(res.get("routes") or []),
+                "updatedBy": res.get("updatedBy", ""),
+                "lastSummary": res.get("lastSummary", ""),
+            })
+            return 0
+        if args.room_logs:
+            items = mgr.list_logs(limit=args.room_limit, actor=args.room_actor or "")
+            _emit({"ok": True, "count": len(items), "logs": items})
+            return 0
+        if args.room_restore:
+            if not args.room_pin:
+                raise rm.RoomPinError("--room-restore 사용 시 --room-pin <4~6자리>가 필요합니다.")
+            res = mgr.restore_log(args.room_restore, args.room_pin)
+            _sync_schedules_file(routes_path, res["routes"])
+            _emit({"ok": True, "rev": res["rev"], "routeCount": len(res["routes"]), "log": res["log"]})
+            return 0
+        if args.room_change_pin:
+            if not args.room_pin:
+                raise rm.RoomPinError("--room-change-pin 사용 시 기존 PIN(--room-pin)이 필요합니다.")
+            res = mgr.change_pin(args.room_pin, args.room_change_pin)
+            _emit({"ok": True, "rev": res["rev"], "log": res["log"]})
+            return 0
+        if args.room_delete:
+            if not args.room_pin:
+                raise rm.RoomPinError("--room-delete 사용 시 --room-pin <4~6자리>가 필요합니다.")
+            res = mgr.delete_room(args.room_pin)
+            _sync_schedules_file(routes_path, res["routes"])
+            _emit({"ok": True, "deletedRoomId": res["deletedRoomId"], "routeCount": len(res["routes"])})
+            return 0
+    except rm.RoomError as exc:
+        _emit({"ok": False, "error": str(exc)})
+        return 1
+    _emit({"ok": False, "error": "알 수 없는 방 명령입니다."})
+    return 1
 
 
 def _handle_schedule_cli(args: argparse.Namespace, routes_path: Path) -> int:

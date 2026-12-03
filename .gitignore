@@ -1,5 +1,10 @@
 sabre-config.json
 sabre-schedules.json
+sabre-room-state.json
+sabre-routes.local.json
+rooms_cache/
+.firebase/
+firebase-debug.log
 output/
 .chrome-sabre-profile/
 backups/

@@ -1,0 +1,114 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isRoomMember(roomId) {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/rooms/$(roomId))
+        && exists(/databases/$(database)/documents/rooms/$(roomId)/sessions/$(request.auth.uid))
+        && get(/databases/$(database)/documents/rooms/$(roomId)/sessions/$(request.auth.uid)).data.epoch
+           == get(/databases/$(database)/documents/rooms/$(roomId)).data.epoch;
+    }
+
+    function hasAdminGrant(roomId) {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/rooms/$(roomId)/admin_grants/$(request.auth.uid));
+    }
+
+    match /join_lookup/{lookupHash} {
+      allow get: if isAuthenticated();
+      allow list: if false;
+      allow create: if isAuthenticated()
+        && request.resource.data.roomId is string
+        && (
+          (!exists(/databases/$(database)/documents/rooms/$(request.resource.data.roomId))
+           && request.resource.data.epoch == 1)
+          || hasAdminGrant(request.resource.data.roomId)
+        );
+      allow update: if isAuthenticated()
+        && resource.data.roomId is string
+        && hasAdminGrant(resource.data.roomId)
+        && request.resource.data.roomId == resource.data.roomId;
+      allow delete: if isAuthenticated()
+        && resource.data.roomId is string
+        && hasAdminGrant(resource.data.roomId);
+    }
+
+    match /rooms/{roomId} {
+      allow list: if false;
+      allow get: if isRoomMember(roomId);
+      allow create: if isAuthenticated()
+        && request.resource.data.roomId == roomId
+        && request.resource.data.epoch == 1
+        && request.resource.data.rev == 1
+        && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/sessions/$(request.auth.uid));
+      allow update: if request.resource.data.roomId == roomId
+        && request.resource.data.rev == resource.data.rev + 1
+        && (
+          (isRoomMember(roomId) && request.resource.data.epoch == resource.data.epoch)
+          || (hasAdminGrant(roomId) && request.resource.data.epoch == resource.data.epoch + 1)
+        );
+      allow delete: if hasAdminGrant(roomId);
+
+      match /code_secrets/{codeVerifier} {
+        allow read: if false;
+        allow create: if isAuthenticated()
+          && (
+            !exists(/databases/$(database)/documents/rooms/$(roomId))
+            || hasAdminGrant(roomId)
+          );
+        allow update: if false;
+        allow delete: if hasAdminGrant(roomId);
+      }
+
+      match /pin_secrets/{pinVerifier} {
+        allow read: if false;
+        allow create: if isAuthenticated()
+          && (
+            !exists(/databases/$(database)/documents/rooms/$(roomId))
+            || hasAdminGrant(roomId)
+          );
+        allow update: if false;
+        allow delete: if hasAdminGrant(roomId);
+      }
+
+      match /admin_grants/{uid} {
+        allow read: if false;
+        allow create, update: if isAuthenticated()
+          && request.auth.uid == uid
+          && request.resource.data.pinVerifier is string
+          && exists(/databases/$(database)/documents/rooms/$(roomId)/pin_secrets/$(request.resource.data.pinVerifier));
+        allow delete: if isAuthenticated() && request.auth.uid == uid;
+      }
+
+      match /sessions/{uid} {
+        allow get: if isAuthenticated() && request.auth.uid == uid;
+        allow list: if false;
+        allow create, update: if isAuthenticated()
+          && request.auth.uid == uid
+          && request.resource.data.codeVerifier is string
+          && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/code_secrets/$(request.resource.data.codeVerifier))
+          && request.resource.data.epoch == getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.epoch;
+        allow delete: if isAuthenticated()
+          && (request.auth.uid == uid || hasAdminGrant(roomId));
+      }
+
+      match /logs/{logId} {
+        allow get, list: if isRoomMember(roomId);
+        allow create: if isAuthenticated()
+          && (
+            isRoomMember(roomId)
+            || (
+              !exists(/databases/$(database)/documents/rooms/$(roomId))
+              && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/sessions/$(request.auth.uid))
+            )
+          );
+        allow update: if false;
+        allow delete: if hasAdminGrant(roomId);
+      }
+    }
+  }
+}

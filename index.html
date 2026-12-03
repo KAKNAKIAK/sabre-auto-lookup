@@ -288,7 +288,8 @@
         <a href="#single">4. 단건 일정 조회</a>
         <a href="#enddate">5. 최종 조회일 업데이트</a>
         <a href="#schedule">6. 주간 예약 실행 편성</a>
-        <a href="#etc">7. 로그 · 트레이 · 단축키</a>
+        <a href="#room">7. 팀 노선 공유방</a>
+        <a href="#etc">8. 로그 · 트레이 · 단축키</a>
       </nav>
       <div class="nav-sep"></div>
       <a class="repo-link" href="https://github.com/KAKNAKIAK/sabre-auto-lookup/releases/latest" target="_blank" rel="noopener">최신 버전 다운로드</a>
@@ -484,10 +485,26 @@
         </div>
       </section>
 
-      <!-- 7. 로그 · 트레이 · 업데이트 · 단축키 -->
+      <!-- 7. 팀 노선 공유방 -->
+      <section class="card" id="room">
+        <div class="sec-head"><span class="sec-num">7</span><h2>팀 노선 공유방</h2></div>
+        <p class="lead">여러 PC에서 부서별 노선 목록을 함께 관리하려면 상단 <strong>🏠 공유방</strong> 버튼(또는 <strong>설정 &gt; 팀 노선 공유방 관리</strong>)에서 방을 만들거나 부서/방 이름으로 참여합니다.</p>
+        <figure class="shot">
+          <img src="docs/manual_images/11_room_dialog.png" alt="팀 노선 공유방 창" />
+          <figcaption><span>팀 노선 공유방 — 방 들어가기 · 새 방 만들기 · 내 방 목록 · 동기화 및 변경 이력</span><span>클릭하여 확대</span></figcaption>
+        </figure>
+        <ul class="points">
+          <li><strong>생성·참여·전환</strong> : 방장은 <strong>새 방 만들기</strong>에서 부서/방 이름, 내 이름, 숫자 4~6자리 PIN으로 방을 만들며, 생성 시 현재 PC의 로컬 노선이 자동으로 방에 업로드됩니다. 팀원은 <strong>방 들어가기</strong>에서 부서/방 이름과 본인 이름만 입력하면 바로 입장합니다. 저장된 다른 방으로 전환하거나 즉시 동기화할 수 있으며, 나가면 기존 로컬 노선으로 돌아갑니다.</li>
+          <li><strong>3-way 병합</strong> : 서로 다른 노선의 동시 추가·수정·삭제는 자동 병합합니다. 동일 노선을 양쪽에서 서로 다르게 수정한 경우에는 덮어쓰기/서버 적용 선택 창이 표시됩니다.</li>
+          <li><strong>PIN 보호</strong> : CSV 전체 덮어쓰기, 이력 시점 복원, PIN 변경, 방 영구 삭제는 방장 PIN 확인이 필요합니다.</li>
+          <li><strong>변경 이력</strong> : 변경 이력에서 작성자·시각·동작·필드별 차이를 확인하고 선택 시점으로 복원할 수 있습니다.</li>
+        </ul>
+        <div class="tip warn"><strong>설정 및 보안</strong> · 전용 Firebase 프로젝트(<code>sabre-lookup-nt2026</code>) 설정이 내장되어 있습니다. 실제 방장 PIN, <code>sabre-config.json</code>, <code>sabre-room-state.json</code> 파일은 외부에 공유하지 마세요.</div>
+      </section>
+      <!-- 8. 로그 · 트레이 · 업데이트 · 단축키 -->
       <section class="card" id="etc">
         <div class="sec-head">
-          <span class="sec-num">7</span>
+          <span class="sec-num">8</span>
           <h2>실행 로그 · 시스템 트레이 · 업데이트 · 단축키</h2>
         </div>
 
