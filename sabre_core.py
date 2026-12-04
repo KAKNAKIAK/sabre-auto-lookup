@@ -410,8 +410,17 @@ def format_single_date_quote(detail: dict) -> str:
     )
 
 
+def _single_record_total(rec: dict) -> int | None:
+    """단건 일정 조회 결과에서 최저가 비교 기준인 총액(TOTAL KRW)을 반환한다."""
+    det = rec.get('detail')
+    if isinstance(det, dict) and isinstance(det.get('total'), int):
+        return det['total']
+    fare = rec.get('fare')
+    return fare if isinstance(fare, int) else None
+
+
 def build_single_date_popup_text(records: list[dict], dep_date: date, arr_date: date | None = None) -> str:
-    """노선그룹별 최저가 노선을 지정 양식으로 포맷해 반환한다."""
+    """노선그룹별 최저가 노선을 총액(TOTAL KRW) 기준으로 선별해 지정 양식으로 포맷해 반환한다."""
     span = f'{dep_date.isoformat()}~{arr_date.isoformat()}' if arr_date and arr_date != dep_date else dep_date.isoformat()
     grouped: dict[str, list[dict]] = {}
     for rec in records:
@@ -419,8 +428,8 @@ def build_single_date_popup_text(records: list[dict], dep_date: date, arr_date: 
     blocks: list[str] = []
     multi_group = len(grouped) > 1
     for grp, items in grouped.items():
-        valid = [r for r in items if isinstance(r.get('fare'), int) and r.get('detail')]
-        best = min(valid, key=lambda r: r['fare']) if valid else None
+        valid = [r for r in items if isinstance(r.get('fare'), int) and r.get('detail') and _single_record_total(r) is not None]
+        best = min(valid, key=lambda r: _single_record_total(r)) if valid else None
         if best is not None:
             body = format_single_date_quote(best['detail'])
         else:
@@ -428,7 +437,12 @@ def build_single_date_popup_text(records: list[dict], dep_date: date, arr_date: 
             body = f'[{grp}] {span} 조회 가능한 최저가 노선이 없습니다 ({statuses})'
         if len(items) >= 2:
             others = [r for r in items if r is not best]
-            ordered = sorted(others, key=lambda r: (0, r['fare']) if isinstance(r.get('fare'), int) else (1, 0))
+            ordered = sorted(
+                others,
+                key=lambda r: (0, _single_record_total(r))
+                if isinstance(r.get('fare'), int) and r.get('detail') and _single_record_total(r) is not None
+                else (1, 0),
+            )
             rows = ['[그 외 조회 결과]' if best is not None else '[노선별 조회 결과]']
             for rank, r in enumerate(ordered, 1):
                 rt = r['route']
@@ -484,11 +498,11 @@ def normalize_name_entries(raw: str) -> str:
 
 
 def extract_lowest_single_record(records: list[dict]) -> dict | None:
-    """여러 노선그룹을 포함한 전체 단건 조회 결과 중 최저가 1건을 반환한다."""
-    valid = [r for r in records if isinstance(r.get("fare"), int) and r.get("detail")]
+    """여러 노선그룹을 포함한 전체 단건 조회 결과 중 총액(TOTAL KRW) 기준 최저가 1건을 반환한다."""
+    valid = [r for r in records if isinstance(r.get("fare"), int) and r.get("detail") and _single_record_total(r) is not None]
     if not valid:
         return None
-    return min(valid, key=lambda r: r["fare"])
+    return min(valid, key=_single_record_total)
 
 
 def build_lowest_booking_plan(
@@ -532,7 +546,7 @@ def build_lowest_booking_plan(
         "depClass": dep_cls,
         "retClass": ret_cls,
         "pax": route_pax(route),
-        "fare": int(best["fare"]),
+        "fare": int(_single_record_total(best)),
         "detail": detail,
     }
 
@@ -542,7 +556,7 @@ def build_lowest_booking_plans_by_group(
     dep_date: date | None = None,
     arr_date: date | None = None,
 ) -> list[dict]:
-    """노선그룹별 최저가 예약 계획 목록을 운임 오름차순으로 반환한다."""
+    """노선그룹별 최저가 예약 계획 목록을 총액(TOTAL KRW) 오름차순으로 반환한다."""
     grouped: dict[str, list[dict]] = {}
     for rec in records:
         grouped.setdefault(route_group(rec["route"]), []).append(rec)

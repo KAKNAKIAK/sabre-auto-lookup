@@ -1491,7 +1491,8 @@ class CoreTest(unittest.TestCase):
             yp = {'airline': 'YP', 'origin': 'ICN', 'destination': 'BKK', 'depFlight': 'YP601', 'retFlight': 'YP602'}
             fare, detail = t.query_by_korea_dates(FakeTerm(), yp, date(2026, 12, 7), date(2026, 12, 11))
             self.assertEqual(calls, [(date(2026, 12, 7), 4), (date(2026, 12, 7), 3)])
-            self.assertEqual(fare, 280000)
+            self.assertEqual(fare, 430000)
+            self.assertEqual((detail['base'], detail['total']), (280000, 430000))
             self.assertIn('10DEC', detail['segments'][1])
             self.assertIn('11DEC', detail['segments'][1])
         finally:
@@ -2170,10 +2171,10 @@ class CoreTest(unittest.TestCase):
         self.assertTrue(sent[0].startswith("XI§0TW55Y"))
         self.assertEqual([x for x in sent if x.startswith("1") or x.startswith("WC")], ["WC1H"])
 
-        # 3) 단건 일정 조회도 동일 로직으로 수하물 포함 운임(240800)과 H 클래스 세그를 반환
+        # 3) 단건 일정 조회도 동일 로직으로 수하물 포함 운임(기본 240800 / 총액 538800)과 H 클래스 세그를 반환(단건은 총액 기준)
         sent.clear()
         fare, detail = t.query_by_korea_dates(term, route, date(2027, 3, 2), date(2027, 3, 6), include_baggage=True)
-        self.assertEqual(fare, 240800)
+        self.assertEqual(fare, 538800)
         self.assertIsNotNone(detail)
         self.assertEqual((detail["base"], detail["total"]), (240800, 538800))
         self.assertIn("55H", detail["segments"][0])
@@ -2638,6 +2639,66 @@ class CoreTest(unittest.TestCase):
         by_grp = c.build_lowest_booking_plans_by_group(records, date(2026, 12, 1), date(2026, 12, 4))
         self.assertEqual([p["routeGroup"] for p in by_grp], ["ICN-CKG", "ICN-TAO"])
         self.assertEqual([p["fare"] for p in by_grp], [240000, 310000])
+
+        # 단건 조회 최저가는 기본운임(fareOnly)이 더 싸더라도 항상 총액(TOTAL KRW) 기준으로 선별·정렬해야 한다.
+        r_low_base_high_total = {
+            "routeGroup": "ICN-DAD", "origin": "ICN", "destination": "DAD",
+            "airline": "KE", "depFlight": "KE461", "retFlight": "KE462", "pax": 1, "fareOnly": True,
+        }
+        r_high_base_low_total = {
+            "routeGroup": "ICN-DAD", "origin": "ICN", "destination": "DAD",
+            "airline": "TW", "depFlight": "TW011", "retFlight": "TW012", "pax": 1, "fareOnly": True,
+        }
+        r_other_group = {
+            "routeGroup": "ICN-CXR", "origin": "ICN", "destination": "CXR",
+            "airline": "ZE", "depFlight": "ZE561", "retFlight": "ZE562", "pax": 1, "fareOnly": True,
+        }
+        mixed_records = [
+            {
+                "route": r_low_base_high_total, "days": 3, "dep": date(2026, 12, 1), "arr": date(2026, 12, 4),
+                "fare": 300000,  # 기본운임이 record['fare']에 들어와도 detail['total']로 비교해야 함
+                "detail": {
+                    "base": 300000, "tax": 220000, "total": 520000,
+                    "segments": [
+                        " 1 KE 461K 01DEC 2 ICNDAD SS1  1830 2125",
+                        " 2 KE 462L 04DEC 5 DADICN SS1  2245 0510 05DEC 6",
+                    ],
+                },
+            },
+            {
+                "route": r_high_base_low_total, "days": 3, "dep": date(2026, 12, 1), "arr": date(2026, 12, 4),
+                "fare": 340000,
+                "detail": {
+                    "base": 340000, "tax": 90000, "total": 430000,
+                    "segments": [
+                        " 1 TW 011M 01DEC 2 ICNDAD SS1  1900 2155",
+                        " 2 TW 012N 04DEC 5 DADICN SS1  2310 0535 05DEC 6",
+                    ],
+                },
+            },
+            {
+                "route": r_other_group, "days": 3, "dep": date(2026, 12, 1), "arr": date(2026, 12, 4),
+                "fare": 290000,
+                "detail": {
+                    "base": 290000, "tax": 170000, "total": 460000,
+                    "segments": [
+                        " 1 ZE 561Y 01DEC 2 ICNCXR SS1  2000 2320",
+                        " 2 ZE 562Y 04DEC 5 CXRICN SS1  0020 0710",
+                    ],
+                },
+            },
+        ]
+        popup_txt = c.build_single_date_popup_text(mixed_records, date(2026, 12, 1), date(2026, 12, 4))
+        self.assertIn("KRW 430000\tADT\n", popup_txt)
+        self.assertIn("1. KE461/462 | 기본 KRW 300,000 | 택스 KRW 220,000 | 총액 KRW 520,000", popup_txt)
+        best_rec = c.extract_lowest_single_record(mixed_records)
+        self.assertEqual(best_rec["route"]["depFlight"], "TW011")
+        best_plan = c.build_lowest_booking_plan(mixed_records, date(2026, 12, 1), date(2026, 12, 4))
+        self.assertEqual(best_plan["depFlight"], "TW011")
+        self.assertEqual(best_plan["fare"], 430000)
+        by_grp_mixed = c.build_lowest_booking_plans_by_group(mixed_records, date(2026, 12, 1), date(2026, 12, 4))
+        self.assertEqual([p["routeGroup"] for p in by_grp_mixed], ["ICN-DAD", "ICN-CXR"])
+        self.assertEqual([p["fare"] for p in by_grp_mixed], [430000, 460000])
 
     def test_book_segments_and_names_long_sell_no_names_and_short_sell_fallback(self):
         import threading

@@ -855,6 +855,9 @@ def _query_roundtrip_detail(
             detail["depClass"] = c1
         if c2:
             detail["retClass"] = c2
+        # 단건 일정 조회는 노선별 운임기준(fareOnly)과 무관하게 항상 총액(TOTAL KRW) 기준으로 반환한다.
+        if isinstance(detail.get("total"), int):
+            fare = detail["total"]
     return fare, detail
 
 
