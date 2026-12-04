@@ -215,6 +215,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-bg", action="store_true", help="브라우저 창을 최소화하지 않음")
     ap.add_argument("--baggage", action="store_true", help="수화물포함조회 적용")
     ap.add_argument("--no-baggage", action="store_true", help="예약 설정 시 수화물포함조회 해제")
+    ap.add_argument("--single-date", action="store_true", help="단건 일정 조회 실행 (--start 출발일, --end 도착일)")
+    ap.add_argument("--pax", type=int, default=1, help="단건 일정 조회 인원 수 (1~9, 기본 1)")
+    ap.add_argument("--reserve-lowest", action="store_true", help="단건 일정 조회 최저가 노선으로 출발·귀국 세그(+명단)까지 Sabre 입력 (저장 없음)")
+    ap.add_argument("--reserve-group", default="", help="다중 노선그룹 단건 조회 시 --reserve-lowest 대상 노선그룹 지정 (예: ICN-TAO)")
+    ap.add_argument("--names", default="", help="--reserve-lowest 시 입력할 Sabre 명단 엔트리 (예: -LEE/JAEYOUNG MR§-JEONG/CHANYAE MS, 생략 시 명단없음)")
     ap.add_argument("--schedule-list", action="store_true", help="주간 예약 편성·작업 스케줄러 상태·배정 현황 JSON 출력")
     ap.add_argument("--schedule-set", help="지정 요일(mon~sun, 월~일) 또는 all(공통 조건 전체 요일 일괄 적용) 예약 설정 저장 및 작업 반영")
     ap.add_argument("--schedule-enable", action="store_true", help="--schedule-set 시 해당 요일 사용 켜기")
@@ -260,7 +265,8 @@ def main(argv: list[str] | None = None) -> int:
         if any((args.list, args.login, args.detach, args.all, args.group, args.region,
                 args.airline, args.days, args.start, args.end, args.routes,
                 args.status is not None, args.result_file, args.log_file, args.otp_retry, args.no_bg,
-                args.baggage, args.no_baggage, args.schedule_list, args.schedule_set,
+                args.baggage, args.no_baggage, args.single_date, args.reserve_lowest, args.reserve_group, args.names,
+                args.schedule_list, args.schedule_set,
                 args.schedule_enable_day, args.schedule_disable_day, args.schedule_sync,
                 args.schedule_auto_assign is not None, args.schedule_sync_routes,
                 args.schedule_auto_sync, args.no_schedule_auto_sync,
@@ -395,6 +401,108 @@ def main(argv: list[str] | None = None) -> int:
     if not jobs:
         _emit({"ok": False, "error": "일치하는 조회 대상이 없습니다. --list 로 등록 노선을 확인하세요."})
         return 1
+
+    if args.single_date or args.reserve_lowest:
+        if end_override is None or end_override < start:
+            _emit({"ok": False, "error": "단건 일정 조회는 --start(출발일)과 --end(도착일, 출발일 이상)가 필요합니다."})
+            return 1
+        if args.pax < 1 or args.pax > 9:
+            _emit({"ok": False, "error": "인원(--pax)은 1~9 사이 정수로 입력하세요."})
+            return 1
+        try:
+            normalized_names = c.normalize_name_entries(args.names or "")
+        except ValueError as exc:
+            _emit({"ok": False, "error": str(exc)})
+            return 1
+        span_days = (end_override - start).days
+        planned: list[tuple[dict, int, date, date]] = []
+        seen_pairs: set[tuple[str, str, str]] = set()
+        for r, _d in jobs:
+            skey = (c.route_group(r), r["depFlight"], r["retFlight"])
+            if skey in seen_pairs:
+                continue
+            seen_pairs.add(skey)
+            planned.append(({**r, "pax": args.pax}, span_days, start, end_override))
+        LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        exec_lock = c.try_acquire_execution_lock(LOGS_DIR, source="cli_single")
+        if exec_lock is None:
+            owner = c.read_execution_owner(LOGS_DIR) or {}
+            _emit({"ok": False, "alreadyRunning": True, "pid": int(owner.get("pid") or -1),
+                   "error": "다른 조회(GUI/CLI/예약)가 이미 실행 중입니다."})
+            return 1
+        try:
+            records = t.run_single_date(
+                planned, log, stop, background=not args.no_bg, cfg=cfg, include_baggage=args.baggage,
+            )
+            popup_text = c.build_single_date_popup_text(records, start, end_override)
+            lowest_plans = c.build_lowest_booking_plans_by_group(records, start, end_override)
+            lowest_plan = lowest_plans[0] if lowest_plans else None
+            def _plan_summary(p: dict) -> dict:
+                return {
+                    "routeGroup": p["routeGroup"],
+                    "flightPair": p["flightPair"],
+                    "depDate": p["depDate"].isoformat(),
+                    "retDate": p["retDate"].isoformat(),
+                    "depClass": p["depClass"],
+                    "retClass": p["retClass"],
+                    "pax": p["pax"],
+                    "fare": p["fare"],
+                }
+            payload: dict[str, Any] = {
+                "ok": True,
+                "mode": "single_date",
+                "depDate": start.isoformat(),
+                "arrDate": end_override.isoformat(),
+                "pax": args.pax,
+                "includeBaggage": bool(args.baggage),
+                "summaryText": popup_text,
+                "lowest": _plan_summary(lowest_plan) if lowest_plan is not None else None,
+                "lowestByGroup": [_plan_summary(p) for p in lowest_plans],
+            }
+            if args.reserve_lowest:
+                if not lowest_plans:
+                    payload["ok"] = False
+                    payload["error"] = "조회 가능한 최저가 노선이 없어 예약 입력을 진행할 수 없습니다."
+                    _emit(payload)
+                    return 1
+                target_plan: dict | None = None
+                req_group = (args.reserve_group or "").strip().upper()
+                if req_group:
+                    target_plan = next((p for p in lowest_plans if p["routeGroup"].upper() == req_group), None)
+                    if target_plan is None:
+                        payload["ok"] = False
+                        payload["availableGroups"] = [p["routeGroup"] for p in lowest_plans]
+                        payload["error"] = f"지정한 노선그룹({req_group})의 최저가 조회 결과가 없습니다."
+                        _emit(payload)
+                        return 1
+                elif len(lowest_plans) >= 2:
+                    payload["ok"] = False
+                    payload["needsGroupSelection"] = True
+                    payload["availableGroups"] = [p["routeGroup"] for p in lowest_plans]
+                    payload["error"] = (
+                        "2개 이상 노선그룹의 최저가가 조회되었습니다. "
+                        "--reserve-group 으로 예약할 노선그룹을 선택하세요."
+                    )
+                    _emit(payload)
+                    return 1
+                else:
+                    target_plan = lowest_plans[0]
+                reserve_res = t.book_segments_and_names(
+                    target_plan,
+                    normalized_names,
+                    log=log,
+                    stop=stop,
+                    background=False,
+                    cfg=cfg,
+                )
+                payload["reservation"] = reserve_res
+            _emit(payload)
+            return 0
+        except Exception as exc:
+            _emit({"ok": False, "error": str(exc)})
+            return 1
+        finally:
+            exec_lock.release()
 
     if args.detach:
         probe_lock = c.try_acquire_execution_lock(LOGS_DIR, source="cli_detach_probe")

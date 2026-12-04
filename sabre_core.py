@@ -290,16 +290,44 @@ def higher_economy_classes(classes: dict[str, int], current_cls: str, pax: int =
     return [k for k in reversed(econ_keys) if classes.get(k, 0) >= pax]
 
 
-def sell_state(text: str, airline: str = "", number: int = 0, day: str = "", pax: int = 1) -> str:
+def sell_state(
+    text: str, airline: str = "", number: int = 0, day: str = "", pax: int = 1, cls: str = ""
+) -> str:
+    cls_u = cls.strip().upper()
+    al_u = airline.strip().upper()
+    day_u = day.strip().upper()
+    if al_u and number:
+        base_flt_re = re.compile(rf"\b{re.escape(al_u)}\s*0*{number}[A-Z]?\b")
+        cls_flt_re = re.compile(rf"\b{re.escape(al_u)}\s*0*{number}(?:\s*{re.escape(cls_u)})\b") if cls_u else base_flt_re
+        # 멀티 세그 응답(예: 출국 SS2 + 귀국 UC2) 오탐을 막기 위해 같은 세그 줄에서 편명·날짜·클래스·상태를 함께 검증한다.
+        seg_lines = [
+            re.sub(r"\s+", " ", ln.upper()).strip()
+            for ln in text.splitlines()
+            if base_flt_re.search(re.sub(r"\s+", " ", ln.upper()))
+            and (not day_u or day_u in ln.upper())
+        ]
+        if seg_lines:
+            matched_lines = [ln_u for ln_u in seg_lines if cls_flt_re.search(ln_u)]
+            if not matched_lines:
+                return "error"
+            for ln_u in matched_lines:
+                if re.search(rf"\b(SS|HK|GK){pax}\b", ln_u):
+                    return "ok"
+            for ln_u in matched_lines:
+                if re.search(r"\b(UC|UN|LL|HL|NO)\d+\b|UNABLE", ln_u):
+                    return "sold"
+            return "error"
     up = re.sub(r"\s+", " ", text.upper())
-    if re.search(rf"\b(SS|HK|GK){pax}\b", up):
-        if airline and not re.search(rf"\b{airline}\s*0*{number}[A-Z]?\b", up):
-            return "error"
-        if day and day not in up:
-            return "error"
-        return "ok"
     if re.search(r"\b(UC|UN|LL|HL|NO)\d+\b|UNABLE", up):
         return "sold"
+    if re.search(rf"\b(SS|HK|GK){pax}\b", up):
+        if al_u:
+            cls_pat = rf"(?:\s*{re.escape(cls_u)})" if cls_u else r"[A-Z]?"
+            if not re.search(rf"\b{re.escape(al_u)}\s*0*{number}{cls_pat}\b", up):
+                return "error"
+        if day_u and day_u not in up:
+            return "error"
+        return "ok"
     return "error"
 
 
@@ -417,6 +445,114 @@ def build_single_date_popup_text(records: list[dict], dep_date: date, arr_date: 
             body = body + '\n\n' + rows[0] + '\n' + '\n\n'.join(rows[1:])
         blocks.append(f'[{grp}]\n{body}' if multi_group and best is not None else body)
     return '\n\n'.join(blocks)
+
+
+_NAME_CTRL_OR_CHAIN_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f‡¥¤;]")
+_NAME_PART_RE = re.compile(
+    r"^-(?:I/[A-Z][A-Z \-]*?/[A-Z][A-Z0-9 /\-*.]*|[0-9]*[A-Z][A-Z \-]*?/[A-Z][A-Z0-9 /\-*.]*)$"
+)
+
+
+def normalize_name_entries(raw: str) -> str:
+    """Sabre 명단 엔트리('-성/이름 호칭', 여러 명은 § 또는 줄바꿈 구분)를 정규화·검증한다.
+
+    예약 저장(E/ER/ET/RF) 등 비명단 명령 혼입, 제어문자(ESC 등), Cross of Lorraine(‡/¥) 체이닝을
+    차단하기 위해 허용 문자와 Sabre 명단 문법(-성/이름, -I/성/이름)을 엄격하게 검사한다.
+    빈 입력은 ''(명단 없음)으로 반환한다.
+    """
+    raw_str = raw or ""
+    if _NAME_CTRL_OR_CHAIN_RE.search(raw_str):
+        raise ValueError(
+            "명단 엔트리에 허용되지 않는 제어문자 또는 명령 구분자(‡, ¥, ;)가 포함되어 있습니다. "
+            "여러 명은 § 또는 줄바꿈으로만 구분하세요."
+        )
+    text = raw_str.strip()
+    if not text:
+        return ""
+    raw_parts = re.split(r"[§\r\n]+", text)
+    parts = [p.strip() for p in raw_parts if p.strip()]
+    if not parts:
+        return ""
+    for part in parts:
+        up = part.upper()
+        if not _NAME_PART_RE.match(up):
+            raise ValueError(
+                "명단 엔트리는 '-성/이름 호칭' 형식만 입력할 수 있습니다 "
+                "(예: -LEE/JAEYOUNG MR§-JEONG/CHANYAE MS). 예약 저장·발권 명령은 지원하지 않습니다."
+            )
+    return "§".join(parts)
+
+
+def extract_lowest_single_record(records: list[dict]) -> dict | None:
+    """여러 노선그룹을 포함한 전체 단건 조회 결과 중 최저가 1건을 반환한다."""
+    valid = [r for r in records if isinstance(r.get("fare"), int) and r.get("detail")]
+    if not valid:
+        return None
+    return min(valid, key=lambda r: r["fare"])
+
+
+def build_lowest_booking_plan(
+    records: list[dict],
+    dep_date: date | None = None,
+    arr_date: date | None = None,
+) -> dict | None:
+    """단건 일정 조회 결과 중 전체 최저가 노선의 출발·귀국 세그 예약 계획을 구성한다."""
+    best = extract_lowest_single_record(records)
+    if best is None:
+        return None
+    route = dict(best["route"])
+    detail = dict(best["detail"])
+    airline = str(route.get("airline") or "").strip().upper()
+    dep_cls = str(detail.get("depClass") or "").strip().upper()
+    ret_cls = str(detail.get("retClass") or "").strip().upper()
+    if not dep_cls or not ret_cls:
+        seg_text = "\n".join(detail.get("segments") or [])
+        parsed_dep, parsed_ret = parse_booked_classes(seg_text, airline)
+        dep_cls = dep_cls or (parsed_dep or "")
+        ret_cls = ret_cls or (parsed_ret or "")
+    if not dep_cls or not ret_cls:
+        return None
+    dep_d = date.fromisoformat(detail["depDate"]) if detail.get("depDate") else (best.get("dep") or dep_date)
+    ret_d = date.fromisoformat(detail["retDate"]) if detail.get("retDate") else (best.get("arr") or arr_date)
+    if not isinstance(dep_d, date) or not isinstance(ret_d, date):
+        return None
+    arr_d = best.get("arr") or arr_date or ret_d
+    return {
+        "route": route,
+        "routeGroup": route_group(route),
+        "flightPair": flight_pair_label(route),
+        "airline": airline,
+        "origin": str(route.get("origin") or "").strip().upper(),
+        "destination": str(route.get("destination") or "").strip().upper(),
+        "depFlight": str(route.get("depFlight") or "").strip().upper(),
+        "retFlight": str(route.get("retFlight") or "").strip().upper(),
+        "depDate": dep_d,
+        "retDate": ret_d,
+        "arrDate": arr_d,
+        "depClass": dep_cls,
+        "retClass": ret_cls,
+        "pax": route_pax(route),
+        "fare": int(best["fare"]),
+        "detail": detail,
+    }
+
+
+def build_lowest_booking_plans_by_group(
+    records: list[dict],
+    dep_date: date | None = None,
+    arr_date: date | None = None,
+) -> list[dict]:
+    """노선그룹별 최저가 예약 계획 목록을 운임 오름차순으로 반환한다."""
+    grouped: dict[str, list[dict]] = {}
+    for rec in records:
+        grouped.setdefault(route_group(rec["route"]), []).append(rec)
+    plans: list[dict] = []
+    for items in grouped.values():
+        plan = build_lowest_booking_plan(items, dep_date, arr_date)
+        if plan is not None:
+            plans.append(plan)
+    plans.sort(key=lambda p: (int(p.get("fare") or 0), str(p.get("routeGroup") or "")))
+    return plans
 
 
 def output_path(route: dict, days: int, today: date, root: Path | str | None = None) -> Path:

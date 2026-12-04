@@ -32,11 +32,11 @@ from sabre_schedule_ui import ScheduleWindow
 from sabre_ui import (
     BACKUP_DIR, BASE_DIR, CONFIG_PATH, FIELDS, MANAGE_COLS, ROUTES_PATH,
     EndDatePreviewDialog, LoginDialog, LogWindow, OutputPathDialog, RouteBackupDialog,
-    SingleDateResultDialog, add_months, apply_theme, clear_remembered_login,
-    format_date_edit, get_backup_settings, get_output_root, has_saved_login,
+    SingleDateResultDialog, ToastOverlay, add_months, apply_theme, clear_remembered_login,
+    format_date_edit, get_backup_settings, get_output_root, get_ui_theme, has_saved_login,
     has_saved_output_root, load_app_icon, mask_secret, matches_route_query,
     read_config, save_backup_settings, save_login_config, save_output_root,
-    toggle_window_maximize, validate_output_dir,
+    save_ui_theme, toggle_window_maximize, validate_output_dir,
 )
 
 MANUAL_URL = "https://kaknakiak.github.io/sabre-auto-lookup/"
@@ -85,7 +85,8 @@ class App(QMainWindow):
     log_signal = Signal(str, object)
     login_done_signal = Signal()
     run_done_signal = Signal()
-    single_date_done_signal = Signal(str, str)
+    single_date_done_signal = Signal(str, str, object)
+    reserve_done_signal = Signal(bool, str, str)
     update_check_done_signal = Signal(bool, object, str)
     update_dl_progress_signal = Signal(int, int)
     update_dl_done_signal = Signal(object, str)
@@ -112,6 +113,9 @@ class App(QMainWindow):
         self.history_win: RoomHistoryDialog | None = None
         self.single_result_win: SingleDateResultDialog | None = None
         self._last_single_result: tuple[str, str] | None = None
+        self._last_single_plan: dict | None = None
+        self._last_single_plans: list[dict] = []
+        self._reserving = False
         self._end_autofilled = False
         self._running = False
         self._exec_lock: c.ExecutionLock | None = None
@@ -128,11 +132,14 @@ class App(QMainWindow):
         self.tray_quit_action: QAction | None = None
         self.group_cards: dict[str, tuple[QFrame, QPushButton]] = {}
         self.job_entries: list[tuple[str, QCheckBox, dict, int]] = []
+        self._ui_theme: str = get_ui_theme()
+        self._toast: ToastOverlay | None = None
 
         self.log_signal.connect(self._on_log)
         self.login_done_signal.connect(lambda: self.login_btn.setEnabled(True))
         self.run_done_signal.connect(self.reset_buttons)
         self.single_date_done_signal.connect(self._show_single_date_result)
+        self.reserve_done_signal.connect(self._on_reserve_done)
         self.update_check_done_signal.connect(self._on_update_check_done)
         self.update_dl_progress_signal.connect(self._on_update_dl_progress)
         self.update_dl_done_signal.connect(self._on_update_dl_done)
@@ -208,6 +215,14 @@ class App(QMainWindow):
         self.schedule_action.setShortcut(QKeySequence("Ctrl+T"))
         self.schedule_action.triggered.connect(self.open_schedule_window)
         self.settings_menu.addAction(self.schedule_action)
+
+        self.settings_menu.addSeparator()
+        self.dark_mode_action = QAction("다크 모드", self)
+        self.dark_mode_action.setCheckable(True)
+        self.dark_mode_action.setChecked(self._ui_theme == "dark")
+        self.dark_mode_action.setShortcut(QKeySequence("Ctrl+Shift+D"))
+        self.dark_mode_action.toggled.connect(lambda checked: self.set_ui_theme("dark" if checked else "light"))
+        self.settings_menu.addAction(self.dark_mode_action)
 
         self.help_menu = mb.addMenu("도움말")
         self.help_menu.addAction("업데이트 확인", lambda: self.check_for_updates(manual=True))
@@ -316,6 +331,7 @@ class App(QMainWindow):
         title_lbl.setObjectName("SectionTitle")
         self.main_search_edit = QLineEdit()
         self.main_search_edit.setPlaceholderText("노선그룹 · 공항 · 항공사 · 편명 검색")
+        self.main_search_edit.setClearButtonEnabled(True)
         self.main_search_edit.setFixedWidth(260)
         self.main_search_edit.textChanged.connect(self.filter_job_cards)
 
@@ -355,6 +371,25 @@ class App(QMainWindow):
         self.cards_grid = QGridLayout(self.cards_host)
         self.cards_grid.setContentsMargins(14, 14, 14, 14)
         self.cards_grid.setSpacing(12)
+        self.search_empty_card = QFrame(self.cards_host)
+        self.search_empty_card.setObjectName("EmptyStateCard")
+        empty_lay = QVBoxLayout(self.search_empty_card)
+        empty_lay.setContentsMargins(24, 28, 24, 28)
+        empty_lay.setSpacing(8)
+        empty_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.search_empty_lbl = QLabel("검색 조건과 일치하는 노선이 없습니다.")
+        self.search_empty_lbl.setObjectName("SectionTitle")
+        self.search_empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_sub = QLabel("노선그룹, 공항 코드, 항공사, 편명 또는 지역명으로 다시 검색해 보세요.")
+        empty_sub.setObjectName("MutedLabel")
+        empty_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        clear_search_btn = QPushButton("검색어 지우기")
+        clear_search_btn.setObjectName("SmallBtn")
+        clear_search_btn.clicked.connect(self.main_search_edit.clear)
+        empty_lay.addWidget(self.search_empty_lbl)
+        empty_lay.addWidget(empty_sub)
+        empty_lay.addWidget(clear_search_btn, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.search_empty_card.setVisible(False)
         self.scroll.setWidget(self.cards_host)
         panel_lay.addWidget(self.scroll, 1)
         root_lay.addWidget(panel, 1)
@@ -375,14 +410,58 @@ class App(QMainWindow):
 
         footer = QHBoxLayout()
         footer.setContentsMargins(2, 0, 2, 0)
+        footer.setSpacing(8)
         self.status_lbl = QLabel("대기 중")
         self.status_lbl.setObjectName("MutedLabel")
+        self.theme_btn = QPushButton("☀ 라이트" if self._ui_theme == "dark" else "🌙 다크")
+        self.theme_btn.setObjectName("SmallBtn")
+        self.theme_btn.setToolTip("라이트/다크 테마 전환 (Ctrl+Shift+D)")
+        self.theme_btn.clicked.connect(self.toggle_ui_theme)
         log_btn = QPushButton("로그 보기")
         log_btn.setObjectName("SmallBtn")
         log_btn.clicked.connect(self.open_log_window)
         footer.addWidget(self.status_lbl, 1)
+        footer.addWidget(self.theme_btn)
         footer.addWidget(log_btn)
         root_lay.addLayout(footer)
+        self._toast = ToastOverlay(self)
+
+    def show_toast(self, message: str, *, kind: str = "info", duration_ms: int = 2400) -> None:
+        if self._toast is not None:
+            self._toast.show_message(message, kind=kind, duration_ms=duration_ms)
+
+    def toggle_ui_theme(self) -> None:
+        self.set_ui_theme("light" if self._ui_theme == "dark" else "dark")
+
+    def set_ui_theme(self, theme: str, *, persist: bool = True, notify: bool = True) -> None:
+        target = "dark" if str(theme or "").strip().lower() == "dark" else "light"
+        if target == self._ui_theme:
+            return
+        self._ui_theme = target
+        qapp = QApplication.instance()
+        if isinstance(qapp, QApplication):
+            apply_theme(qapp, target)
+        if persist and "unittest" not in sys.modules:
+            try:
+                save_ui_theme(target)
+            except OSError:
+                pass
+        if hasattr(self, "dark_mode_action"):
+            self.dark_mode_action.blockSignals(True)
+            self.dark_mode_action.setChecked(target == "dark")
+            self.dark_mode_action.blockSignals(False)
+        if hasattr(self, "theme_btn"):
+            self.theme_btn.setText("☀ 라이트" if target == "dark" else "🌙 다크")
+        if notify:
+            self.show_toast(
+                "다크 모드로 전환했습니다." if target == "dark" else "라이트 모드로 전환했습니다.",
+                kind="info",
+            )
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._toast is not None and self._toast.isVisible():
+            self._toast.reposition()
 
     def open_manage_window(self) -> None:
         if self.manage_win is not None and self.manage_win.isVisible():
@@ -575,7 +654,9 @@ class App(QMainWindow):
             QMessageBox.warning(self, "날짜 확인", "시작일을 YYYY-MM-DD 형식으로 먼저 입력하세요.")
             self.start_edit.setFocus()
             return
-        self.end_edit.setText(add_months(start, months).isoformat())
+        end_iso = add_months(start, months).isoformat()
+        self.end_edit.setText(end_iso)
+        self.show_toast(f"종료일을 {end_iso}로 설정했습니다.", kind="info", duration_ms=1800)
 
     def on_single_date_toggle(self, checked: bool) -> None:
         if checked:
@@ -938,7 +1019,7 @@ class App(QMainWindow):
         while self.cards_grid.count():
             item = self.cards_grid.takeAt(0)
             w = item.widget()
-            if w is not None:
+            if w is not None and w is not getattr(self, "search_empty_card", None):
                 w.deleteLater()
         self.group_cards.clear()
         self.job_entries.clear()
@@ -1008,9 +1089,15 @@ class App(QMainWindow):
             if any_vis:
                 self.cards_grid.addWidget(card, vis_idx // 3, vis_idx % 3)
                 vis_idx += 1
+        if hasattr(self, "search_empty_card"):
+            show_empty = vis_idx == 0 and bool(query.strip())
+            self.search_empty_card.setVisible(show_empty)
+            if show_empty:
+                self.search_empty_lbl.setText(f"'{query.strip()}' 검색 결과가 없습니다.")
+                self.cards_grid.addWidget(self.search_empty_card, 0, 0, 1, 3)
         for r in range((len(self.group_cards) + 2) // 3 + 1):
             self.cards_grid.setRowStretch(r, 0)
-        self.cards_grid.setRowStretch((vis_idx + 2) // 3, 1)
+        self.cards_grid.setRowStretch(max(1, (vis_idx + 2) // 3), 1)
         self.update_detail_states()
 
     def toggle_group_jobs(self, group: str) -> None:
@@ -1517,31 +1604,44 @@ class App(QMainWindow):
             )
         except (t.SessionExpired, RuntimeError) as exc:
             self.log(f"중단: {exc}")
-            self.single_date_done_signal.emit("단건 일정 조회 오류", f"조회 중단: {exc}")
+            self.single_date_done_signal.emit("단건 일정 조회 오류", f"조회 중단: {exc}", None)
             self.run_done_signal.emit()
             return
         except Exception as exc:
             self.log(f"실패: {exc}")
-            self.single_date_done_signal.emit("단건 일정 조회 오류", f"조회 실패: {exc}")
+            self.single_date_done_signal.emit("단건 일정 조회 오류", f"조회 실패: {exc}", None)
             self.run_done_signal.emit()
             return
         if self.stop.is_set():
             self.log("단건 일정 조회 정지됨")
         elif records:
             body = c.build_single_date_popup_text(records, dep_date, arr_date)
+            lowest_plans = c.build_lowest_booking_plans_by_group(records, dep_date, arr_date)
             self.log(f"단건 일정 조회 완료 ({dep_date.isoformat()} ~ {arr_date.isoformat()}, {pax}명{bag_tag})")
             self.single_date_done_signal.emit(
-                f"최저가 확인 ({dep_date.isoformat()} ~ {arr_date.isoformat()} · {pax}명{bag_tag})", body
+                f"최저가 확인 ({dep_date.isoformat()} ~ {arr_date.isoformat()} · {pax}명{bag_tag})",
+                body,
+                lowest_plans,
             )
         self.run_done_signal.emit()
 
-    def _show_single_date_result(self, title: str, body: str) -> None:
+    def _show_single_date_result(self, title: str, body: str, lowest_plan_or_plans: dict | list[dict] | None = None) -> None:
         self._last_single_result = (title, body)
+        if isinstance(lowest_plan_or_plans, list):
+            plans = list(lowest_plan_or_plans)
+        elif isinstance(lowest_plan_or_plans, dict):
+            plans = [lowest_plan_or_plans]
+        else:
+            plans = []
+        self._last_single_plans = plans
+        self._last_single_plan = plans[0] if plans else None
         if self.log_win is not None:
             self.log_win.set_replay_enabled(True)
         if self.single_result_win is not None:
             self.single_result_win.close()
-        self.single_result_win = SingleDateResultDialog(self, title, body)
+        self.single_result_win = SingleDateResultDialog(
+            self, title, body, lowest_plans=plans, on_reserve=self.start_reserve_lowest
+        )
         self.single_result_win.show()
         self.single_result_win.raise_()
         self.single_result_win.activateWindow()
@@ -1549,7 +1649,77 @@ class App(QMainWindow):
     def reopen_last_single_result(self) -> None:
         if self._last_single_result is None:
             return
-        self._show_single_date_result(*self._last_single_result)
+        title, body = self._last_single_result
+        self._show_single_date_result(title, body, self._last_single_plans or self._last_single_plan)
+
+    def start_reserve_lowest(self, plan: dict, name_entry: str = "") -> None:
+        if self._running or self._reserving:
+            QMessageBox.information(self, "알림", "현재 다른 조회 또는 예약 입력 작업이 진행 중입니다.")
+            return
+        logs_dir = self._logs_dir()
+        lock = c.try_acquire_execution_lock(logs_dir, source="gui_reserve")
+        if lock is None:
+            owner = c.read_execution_owner(logs_dir)
+            src = (owner or {}).get("source") or "다른 작업"
+            QMessageBox.warning(
+                self,
+                "실행 중",
+                f"현재 다른 Sabre 작업({src})이 실행 중입니다.\n단일 실행 원칙상 완료 후 다시 시도하세요.",
+            )
+            return
+        self._reserving = True
+        if self.single_result_win is not None:
+            self.single_result_win.reserve_btn.setEnabled(False)
+            self.single_result_win.reserve_btn.setText("예약 입력 중...")
+
+        try:
+            cfg = self.load_cfg()
+
+            def _worker() -> None:
+                try:
+                    res = t.book_segments_and_names(
+                        plan,
+                        name_entry,
+                        log=self.log,
+                        stop=self.stop,
+                        background=False,
+                        cfg=cfg,
+                    )
+                    mode_txt = "출발·귀국 세그 + 명단 입력 완료" if res.get("namesEntered") else "출발·귀국 세그 입력 완료 (명단없음)"
+                    msg = (
+                        f"{mode_txt}\n\n"
+                        f"노선: {res['routeGroup']} · {res['flightPair']}\n"
+                        f"출발: {res['depDate']} ({res['depClass']} 클래스)\n"
+                        f"귀국: {res['retDate']} ({res['retClass']} 클래스)\n"
+                        f"인원: {res['pax']}명\n\n"
+                        "Sabre 화면에 세그가 입력된 상태로 유지됩니다. 나머지 정보 확인 후 직접 저장하세요."
+                    )
+                    self.reserve_done_signal.emit(True, "최저가 예약 입력 완료", msg)
+                except Exception as exc:
+                    self.log(f"최저가 예약 입력 실패: {exc}")
+                    self.reserve_done_signal.emit(False, "최저가 예약 입력 실패", str(exc))
+                finally:
+                    lock.release()
+
+            threading.Thread(target=_worker, daemon=True).start()
+        except Exception as exc:
+            lock.release()
+            self._reserving = False
+            if self.single_result_win is not None:
+                self.single_result_win.reserve_btn.setText("최저가 조회 노선으로 예약 하기")
+                self.single_result_win.reserve_btn.setEnabled(bool(self._last_single_plan))
+            self.log(f"최저가 예약 입력 시작 실패: {exc}")
+            QMessageBox.warning(self, "최저가 예약 입력 실패", str(exc))
+
+    def _on_reserve_done(self, ok: bool, title: str, message: str) -> None:
+        self._reserving = False
+        if self.single_result_win is not None:
+            self.single_result_win.reserve_btn.setText("최저가 조회 노선으로 예약 하기")
+            self.single_result_win.reserve_btn.setEnabled(bool(self._last_single_plan))
+        if ok:
+            QMessageBox.information(self, title, message)
+        else:
+            QMessageBox.warning(self, title, message)
 
     def worker(self, planned: list[tuple[dict, int, date, date]], include_baggage: bool | None = None) -> None:
         done, failed, today = [], [], date.today()

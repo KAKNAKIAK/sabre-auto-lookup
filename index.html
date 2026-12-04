@@ -6,27 +6,147 @@
   <title>항공운임 조회 (SABRE VER.) 사용 안내</title>
   <link rel="icon" type="image/png" href="assets/sabre_icon.png" />
   <style>
+    /* Lucian UX/UI Prompt theme tokens · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/ */
     :root {
-      --bg: #f8fafc;
+      color-scheme: light;
+      --bg: #f4f6fa;
       --surface: #ffffff;
+      --surface-2: #f8fafc;
+      --surface-3: #eef2f7;
       --border: #e2e8f0;
+      --border-strong: #cbd5e1;
       --text: #0f172a;
       --muted: #475569;
+      --muted-2: #64748b;
       --primary: #2563eb;
       --primary-soft: #eff6ff;
+      --primary-border: #bfdbfe;
+      --primary-ink: #1e3a8a;
       --accent-soft: #fffbeb;
+      --accent-border: #fde68a;
+      --accent-ink: #92400e;
       --success-soft: #f0fdf4;
+      --success-border: #bbf7d0;
+      --success-ink: #166534;
+      --hero-bg: linear-gradient(135deg, #fffbeb 0%, #eff6ff 100%);
+      --hero-border: #fde68a;
+      --flow-bg: rgba(255, 255, 255, 0.92);
+      --repo-bg: #0f172a;
+      --repo-hover: #1e293b;
+      --repo-ink: #ffffff;
+      --shot-bg: #f1f5f9;
+      --kbd-bg: #f1f5f9;
       --radius: 14px;
       --shadow: 0 4px 18px rgba(15, 23, 42, 0.05);
+
+      /* Lucian --ux-* token mapping (Light) */
+      --ux-page: var(--bg);
+      --ux-surface: var(--surface);
+      --ux-surface-2: var(--surface-2);
+      --ux-surface-3: var(--surface-3);
+      --ux-ink: var(--text);
+      --ux-ink-2: var(--muted);
+      --ux-ink-3: var(--muted-2);
+      --ux-line: rgba(15, 23, 42, .09);
+      --ux-line-2: rgba(15, 23, 42, .16);
+      --ux-accent: var(--primary);
+      --ux-accent-2: #3b82f6;
+      --ux-accent-soft: rgba(37, 99, 235, .12);
+      --ux-accent-ink: #ffffff;
+      --ux-mint: #119C72;
+      --ux-warn: #D6731E;
+      --ux-danger: #D93A55;
+      --ux-shadow: rgba(15, 23, 42, .12);
+      --ux-shadow-strong: rgba(15, 23, 42, .26);
+      --ux-ease: cubic-bezier(.2, .8, .2, 1);
+      --ux-spring: cubic-bezier(.34, 1.45, .64, 1);
     }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #0b0d14;
+      --surface: #131620;
+      --surface-2: #1a1e2b;
+      --surface-3: #23293a;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.17);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --muted-2: #64748b;
+      --primary: #60a5fa;
+      --primary-soft: rgba(96, 165, 250, 0.14);
+      --primary-border: rgba(96, 165, 250, 0.30);
+      --primary-ink: #bfdbfe;
+      --accent-soft: rgba(251, 191, 36, 0.12);
+      --accent-border: rgba(251, 191, 36, 0.28);
+      --accent-ink: #fde68a;
+      --success-soft: rgba(52, 211, 153, 0.12);
+      --success-border: rgba(52, 211, 153, 0.28);
+      --success-ink: #a7f3d0;
+      --hero-bg: linear-gradient(135deg, #1b1e2e 0%, #141c2f 100%);
+      --hero-border: rgba(96, 165, 250, 0.28);
+      --flow-bg: rgba(19, 22, 32, 0.86);
+      --repo-bg: #2563eb;
+      --repo-hover: #3b82f6;
+      --repo-ink: #ffffff;
+      --shot-bg: #0f121a;
+      --kbd-bg: #1e2433;
+      --shadow: 0 8px 28px rgba(0, 0, 0, 0.36);
+
+      /* Lucian --ux-* token mapping (Dark) */
+      --ux-page: var(--bg);
+      --ux-surface: var(--surface);
+      --ux-surface-2: var(--surface-2);
+      --ux-surface-3: var(--surface-3);
+      --ux-ink: var(--text);
+      --ux-ink-2: var(--muted);
+      --ux-ink-3: var(--muted-2);
+      --ux-line: rgba(255, 255, 255, .08);
+      --ux-line-2: rgba(255, 255, 255, .16);
+      --ux-accent: var(--primary);
+      --ux-accent-2: #7DB4FF;
+      --ux-accent-soft: rgba(96, 165, 250, .18);
+      --ux-accent-ink: #0b0d14;
+      --ux-mint: #7EE8C0;
+      --ux-warn: #FFB26B;
+      --ux-danger: #FF7D8C;
+      --ux-shadow: rgba(0, 0, 0, .45);
+      --ux-shadow-strong: rgba(0, 0, 0, .72);
+    }
+
+    /* Lucian .ux base rules */
+    .ux, .ux *, .ux *::before, .ux *::after { box-sizing: border-box; }
+    .ux {
+      font-family: inherit;
+      color: var(--ux-ink);
+      -webkit-font-smoothing: antialiased;
+      letter-spacing: -.01em;
+      -webkit-tap-highlight-color: transparent;
+      word-break: keep-all;
+      overflow-wrap: break-word;
+    }
+    :where(.ux) :is(button, input, textarea, select) { font: inherit; color: inherit; }
+    :where(.ux) button { cursor: pointer; }
+    .ux :focus-visible { outline: 2px solid var(--ux-accent); outline-offset: 3px; }
+    .ux [hidden] { display: none !important; }
+    @media (prefers-reduced-motion: reduce) {
+      .ux, .ux *, .ux *::before, .ux *::after {
+        animation-duration: .001ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: .001ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
+
     * { box-sizing: border-box; }
     html { scroll-behavior: smooth; }
     body {
       margin: 0;
-      font-family: "Pretendard", "Malgun Gothic", "맑은 고딕", -apple-system, sans-serif;
+      font-family: "Pretendard Variable", "Pretendard", "Malgun Gothic", "맑은 고딕", -apple-system, sans-serif;
       background: var(--bg);
       color: var(--text);
       line-height: 1.6;
+      transition: background-color 0.25s ease, color 0.25s ease;
     }
     .layout {
       display: grid;
@@ -57,6 +177,16 @@
     .brand img { width: 38px; height: 38px; border-radius: 9px; }
     .brand-title { font-size: 14px; font-weight: 800; line-height: 1.25; }
     .brand-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+    .theme-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 4px 12px;
+      margin-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .theme-label { font-size: 12px; font-weight: 700; color: var(--muted); }
     .nav { display: flex; flex-direction: column; gap: 3px; }
     .nav a {
       text-decoration: none;
@@ -65,26 +195,28 @@
       font-weight: 600;
       padding: 8px 10px;
       border-radius: 8px;
+      transition: background-color 0.15s, color 0.15s;
     }
     .nav a:hover { background: var(--primary-soft); color: var(--primary); }
     .nav-sep { height: 1px; background: var(--border); margin: 10px 0; }
     .repo-link {
       display: block;
       text-align: center;
-      background: #0f172a;
-      color: #ffffff;
+      background: var(--repo-bg);
+      color: var(--repo-ink);
       font-size: 12.5px;
       padding: 9px 10px;
       border-radius: 9px;
       text-decoration: none;
       font-weight: 700;
+      transition: background-color 0.15s;
     }
-    .repo-link:hover { background: #1e293b; }
+    .repo-link:hover { background: var(--repo-hover); }
 
     main { min-width: 0; }
     .hero {
-      background: linear-gradient(135deg, #fffbeb 0%, #eff6ff 100%);
-      border: 1px solid #fde68a;
+      background: var(--hero-bg);
+      border: 1px solid var(--hero-border);
       border-radius: 16px;
       padding: 24px 26px;
       margin-bottom: 20px;
@@ -102,7 +234,7 @@
       margin-top: 18px;
     }
     .flow a {
-      background: rgba(255, 255, 255, 0.92);
+      background: var(--flow-bg);
       border: 1px solid var(--border);
       border-radius: 11px;
       padding: 12px 13px;
@@ -110,12 +242,12 @@
       color: inherit;
       transition: transform 0.15s, border-color 0.15s;
     }
-    .flow a:hover { transform: translateY(-2px); border-color: #93c5fd; }
+    .flow a:hover { transform: translateY(-2px); border-color: var(--primary); }
     .step-tag {
       display: inline-block;
       font-size: 11px;
       font-weight: 800;
-      color: #ffffff;
+      color: var(--ux-accent-ink);
       background: var(--primary);
       padding: 1px 8px;
       border-radius: 999px;
@@ -144,7 +276,7 @@
       height: 26px;
       border-radius: 7px;
       background: var(--primary);
-      color: #ffffff;
+      color: var(--ux-accent-ink);
       font-size: 13.5px;
       font-weight: 800;
       display: inline-flex;
@@ -163,13 +295,20 @@
       gap: 8px;
     }
     .points li {
-      background: #f8fafc;
+      background: var(--surface-2);
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 10px 14px;
       font-size: 14px;
     }
-    .points li strong { color: #0f172a; }
+    .points li strong { color: var(--text); }
+    code {
+      font-family: Consolas, ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.9em;
+      background: var(--surface-3);
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
 
     .tip {
       margin-top: 12px;
@@ -177,18 +316,18 @@
       border-radius: 10px;
       font-size: 13.5px;
       background: var(--primary-soft);
-      border: 1px solid #bfdbfe;
-      color: #1e3a8a;
+      border: 1px solid var(--primary-border);
+      color: var(--primary-ink);
     }
     .tip.safe {
       background: var(--success-soft);
-      border-color: #bbf7d0;
-      color: #166534;
+      border-color: var(--success-border);
+      color: var(--success-ink);
     }
     .tip.warn {
       background: var(--accent-soft);
-      border-color: #fde68a;
-      color: #92400e;
+      border-color: var(--accent-border);
+      color: var(--accent-ink);
     }
 
     .shot {
@@ -196,7 +335,7 @@
       border: 1px solid var(--border);
       border-radius: 12px;
       overflow: hidden;
-      background: #f1f5f9;
+      background: var(--shot-bg);
     }
     .shot img {
       display: block;
@@ -208,7 +347,7 @@
       padding: 8px 12px;
       font-size: 12.5px;
       color: var(--muted);
-      background: #f8fafc;
+      background: var(--surface-2);
       border-top: 1px solid var(--border);
       display: flex;
       justify-content: space-between;
@@ -227,8 +366,9 @@
       font-size: 12px;
       font-weight: 700;
       font-family: Consolas, monospace;
-      background: #f1f5f9;
-      border: 1px solid #cbd5e1;
+      background: var(--kbd-bg);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
       border-bottom-width: 2px;
       border-radius: 5px;
     }
@@ -244,7 +384,7 @@
       padding: 8px 12px;
       text-align: left;
     }
-    th { background: #f8fafc; font-weight: 800; color: #334155; }
+    th { background: var(--surface-2); font-weight: 800; color: var(--text); }
 
     .lightbox {
       position: fixed;
@@ -262,12 +402,128 @@
 
     footer { text-align: center; color: var(--muted); font-size: 12.5px; margin-top: 18px; }
 
+    /* Lucian UX/UI Prompt #447 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#447 */
+    .u447 { position: relative; width: 92px; height: 39px; display: grid; place-items: center; }
+    .u447-b { position: relative; width: 176px; height: 74px; padding: 0; border: 0; border-radius: 37px; overflow: hidden; isolation: isolate; background: #4FA8F7; box-shadow: inset 0 3px 7px rgba(0,0,0,.28), inset 0 -1px 2px rgba(255,255,255,.25), 0 0 0 1px rgba(0,0,0,.06), 0 10px 24px -14px rgba(20,40,90,.55); transform: scale(.52); transform-origin: center; transition: transform .45s var(--ux-spring); }
+    .u447-b:active { transform: scale(.50); }
+    .u447 .u447-b:focus-visible { outline: 3px solid var(--ux-accent); outline-offset: 5px; }
+    .u447-b > * { position: absolute; pointer-events: none; }
+    .u447-sky { inset: 0; background: linear-gradient(180deg, #3E97EC, #86C8FF); transition: opacity .6s; }
+    .u447-ngt { inset: 0; opacity: 0; background: linear-gradient(180deg, #151840, #2C3170); transition: opacity .6s; }
+    .u447-halo { left: 6px; top: 6px; width: 62px; height: 62px; transition: transform .75s var(--ux-spring); }
+    .u447-halo i { position: absolute; left: 50%; top: 50%; border-radius: 50%; background: rgba(255,255,255,.12); transform: translate(-50%,-50%); }
+    .u447-halo i:nth-child(1) { width: 96px; height: 96px; }
+    .u447-halo i:nth-child(2) { width: 132px; height: 132px; background: rgba(255,255,255,.09); }
+    .u447-halo i:nth-child(3) { width: 170px; height: 170px; background: rgba(255,255,255,.06); }
+    .u447-cl { right: -14px; bottom: -16px; width: 136px; height: 68px; transition: transform .6s var(--ux-ease) .05s; }
+    .u447-cl g { animation: u447-drift 7s ease-in-out infinite alternate; }
+    .u447-cl g+g { animation-duration: 5.5s; }
+    @keyframes u447-drift { to { transform: translateX(-5px); } }
+    .u447-sr { left: 16px; top: 8px; width: 90px; height: 58px; opacity: 0; transform: translateY(-36px); transition: transform .6s var(--ux-ease), opacity .4s; }
+    .u447-sr path, .u447-sr circle { fill: #FFFFFF; transform-box: fill-box; transform-origin: center; animation: u447-tw 2.4s ease-in-out infinite; }
+    .u447-sr :nth-child(2n) { animation-delay: -.8s; }
+    .u447-sr :nth-child(3n) { animation-delay: -1.6s; }
+    @keyframes u447-tw { 50% { opacity: .45; transform: scale(.7); } }
+    .u447-th { left: 6px; top: 6px; width: 62px; height: 62px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #FFE27A, #FFC21F 60%, #F2A900); box-shadow: 0 4px 8px rgba(0,0,0,.28), inset -3px -4px 6px rgba(190,110,0,.35), inset 3px 3px 5px rgba(255,255,255,.45); transition: transform .75s var(--ux-spring); }
+    .u447-th::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #F4F3FA, #D6D3E6 65%, #B9B5CF); box-shadow: inset -3px -4px 6px rgba(70,64,110,.35), inset 3px 3px 5px rgba(255,255,255,.6); opacity: 0; transition: opacity .45s .1s; }
+    .u447-th svg { position: absolute; inset: 0; width: 62px; height: 62px; }
+    .u447-th circle { fill: #A9A4C4; opacity: 0; transform-box: fill-box; transform-origin: center; transform: scale(0); transition: opacity .3s, transform .5s var(--ux-spring); }
+    .u447-th circle:nth-child(2) { transition-delay: .06s; }
+    .u447-th circle:nth-child(3) { transition-delay: .12s; }
+    .u447-b[aria-checked="true"] .u447-ngt { opacity: 1; }
+    .u447-b[aria-checked="true"] .u447-halo { transform: translateX(102px); }
+    .u447-b[aria-checked="true"] .u447-th { transform: translateX(102px) rotate(200deg); }
+    .u447-b[aria-checked="true"] .u447-th::before { opacity: 1; }
+    .u447-b[aria-checked="true"] .u447-th circle { opacity: 1; transform: none; transition-delay: .25s; }
+    .u447-b[aria-checked="true"] .u447-cl { transform: translateY(56px); transition-delay: 0s; }
+    .u447-b[aria-checked="true"] .u447-sr { opacity: 1; transform: none; transition-delay: .15s; }
+
+    /* Lucian UX/UI Prompt #008 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#008 */
+    .u008 { position: relative; width: 100%; max-width: 100%; margin: 16px 0 8px; display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+    .u008-tabs { display: flex; flex-wrap: wrap; gap: 4px; align-self: flex-start; }
+    .u008-tab { height: 30px; padding: 0 12px; border: 0; border-radius: 9px; background: none; font-family: inherit; font-size: 12.5px; font-weight: 700; color: var(--ux-ink-3); transition: background-color .3s var(--ux-ease), color .3s var(--ux-ease); }
+    .u008-tab[aria-selected="true"] { background: var(--ux-surface-2); color: var(--ux-ink); box-shadow: 0 0 0 1px var(--ux-line-2); }
+    .u008-box { position: relative; display: flex; align-items: center; width: 100%; min-height: 58px; padding: 6px 8px 6px 16px; border-radius: 16px; background: var(--ux-surface-2); box-shadow: 0 0 0 1px var(--ux-line-2), 0 18px 32px -24px var(--ux-shadow-strong); overflow: visible; transition: box-shadow .45s var(--ux-ease); }
+    .u008-code { position: relative; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; background: transparent; padding: 0; font-family: Consolas, ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13.5px; white-space: nowrap; color: var(--ux-ink); }
+    .u008-code::-webkit-scrollbar { display: none; }
+    .u008-code em { font-style: normal; color: var(--ux-mint); margin-right: 8px; user-select: none; }
+    .u008-code b { font-weight: 600; color: var(--ux-accent); }
+    .u008-cmd { display: inline-block; }
+    .u008-code::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 20%, color-mix(in srgb, var(--ux-mint) 30%, transparent) 50%, transparent 80%); transform: translateX(-110%); pointer-events: none; }
+    .u008.is-copied .u008-code::after { animation: u008-sweep .7s var(--ux-ease); }
+    @keyframes u008-sweep { to { transform: translateX(110%); } }
+    .u008-btn { position: relative; flex: none; width: 42px; height: 42px; margin-left: 8px; border: 0; padding: 0; border-radius: 12px; background: var(--ux-surface); color: var(--ux-ink-2); display: grid; place-items: center; box-shadow: 0 0 0 1px var(--ux-line); transition: background-color .35s var(--ux-ease), color .35s var(--ux-ease), transform .45s var(--ux-spring); }
+    .u008-btn:hover { background: var(--ux-surface-3); color: var(--ux-ink); }
+    .u008-btn:active { transform: scale(.88); }
+    .u008-btn:focus-visible { outline: 2px solid var(--ux-accent); outline-offset: 3px; }
+    .u008-btn svg { position: absolute; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; transition: opacity .25s var(--ux-ease), transform .5s var(--ux-spring); }
+    .u008-ok { opacity: 0; transform: scale(.4) rotate(-30deg); }
+    .u008-ok path { stroke-width: 2.6; stroke-dasharray: 22; stroke-dashoffset: 22; transition: stroke-dashoffset .4s var(--ux-ease) .1s; }
+    .u008.is-copied .u008-btn { background: var(--ux-mint); color: var(--ux-accent-ink); }
+    .u008.is-copied .u008-cp { opacity: 0; transform: scale(.4) rotate(30deg); }
+    .u008.is-copied .u008-ok { opacity: 1; transform: none; }
+    .u008.is-copied .u008-ok path { stroke-dashoffset: 0; }
+    .u008.is-copied .u008-box { box-shadow: 0 0 0 1.5px var(--ux-mint), 0 0 0 6px color-mix(in srgb, var(--ux-mint) 16%, transparent), 0 18px 32px -24px var(--ux-shadow-strong); }
+    .u008-tip { position: absolute; right: -4px; top: -42px; padding: 6px 11px; border-radius: 10px; background: var(--ux-ink); color: var(--ux-page); font-size: 12.5px; font-weight: 700; white-space: nowrap; pointer-events: none; opacity: 0; transform: translateY(8px) scale(.8); transform-origin: 80% 100%; transition: opacity .25s var(--ux-ease), transform .5s var(--ux-spring); }
+    .u008-tip::after { content: ""; position: absolute; right: 20px; bottom: -5px; width: 10px; height: 10px; background: inherit; border-radius: 2px; transform: rotate(45deg); }
+    .u008.is-copied .u008-tip { opacity: 1; transform: none; }
+
+    /* Lucian UX/UI Prompt #044 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#044 */
+    .u044 { position: relative; width: 100%; display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+    .u044-it { position: relative; border-radius: 16px; background: var(--ux-surface-2); box-shadow: 0 0 0 1px var(--ux-line); transition: background-color .4s var(--ux-ease), box-shadow .5s var(--ux-ease), transform .5s var(--ux-spring); }
+    .u044-it.open { background: var(--ux-surface); box-shadow: 0 0 0 1px var(--ux-line-2), 0 22px 40px -22px var(--ux-shadow-strong); transform: translateY(-2px); }
+    .u044-q { position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 54px; padding: 10px 14px 10px 16px; border: 0; border-radius: 16px; background: none; font-size: 14.5px; font-weight: 700; letter-spacing: -.02em; color: var(--ux-ink); text-align: left; }
+    .u044-q:focus-visible { outline: 2px solid var(--ux-accent); outline-offset: 2px; }
+    .u044-n { font-size: 12px; font-weight: 800; color: var(--ux-ink-3); font-variant-numeric: tabular-nums; transition: color .3s; }
+    .u044-it.open .u044-n { color: var(--ux-accent); }
+    .u044-t { flex: 1; }
+    .u044-pm { position: relative; width: 30px; height: 30px; flex: none; border-radius: 50%; background: var(--ux-surface-3); transition: background-color .35s var(--ux-ease), transform .45s var(--ux-spring); }
+    .u044-q:hover .u044-pm { transform: scale(1.1); }
+    .u044-q:active .u044-pm { transform: scale(.9); }
+    .u044-pm::before, .u044-pm::after { content: ""; position: absolute; left: 50%; top: 50%; width: 11px; height: 2px; margin: -1px 0 0 -5.5px; border-radius: 2px; background: var(--ux-ink); transition: transform .5s var(--ux-spring), background-color .3s; }
+    .u044-pm::after { transform: rotate(90deg); }
+    .u044-it.open .u044-pm { background: var(--ux-ink); }
+    .u044-it.open .u044-pm::before, .u044-it.open .u044-pm::after { background: var(--ux-page); }
+    .u044-it.open .u044-pm::after { transform: rotate(180deg); }
+    .u044-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .5s var(--ux-ease); }
+    .u044-it.open .u044-body { grid-template-rows: 1fr; }
+    .u044-body > div { overflow: hidden; min-height: 0; }
+    .u044-a { padding: 0 18px 16px 42px; opacity: 0; transform: translateY(-8px); transition: opacity .25s var(--ux-ease), transform .45s var(--ux-spring); }
+    .u044-it.open .u044-a { opacity: 1; transform: none; transition-delay: .12s; }
+    .u044-a p { margin: 0; font-size: 13.5px; line-height: 1.62; color: var(--ux-ink-2); }
+    .u044-a a { display: inline-flex; align-items: center; gap: 4px; margin-top: 10px; font-size: 13px; font-weight: 700; color: var(--ux-accent); text-decoration: none; }
+    .u044-a a:focus-visible { outline: 2px solid var(--ux-accent); outline-offset: 2px; border-radius: 4px; }
+    .u044-a a i { font-style: normal; transition: transform .3s var(--ux-spring); }
+    .u044-a a:hover i { transform: translateX(3px); }
+
+    /* Lucian UX/UI Prompt #343 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#343 */
+    .u343 { position: fixed; right: 22px; bottom: 22px; width: 52px; height: 52px; z-index: 900; pointer-events: none; }
+    .u343-up { position: absolute; inset: 0; width: 52px; height: 52px; border: 0; padding: 0; border-radius: 50%; background: var(--ux-ink); color: var(--ux-page); box-shadow: 0 12px 24px -10px var(--ux-shadow-strong); opacity: 0; transform: translateY(20px) scale(.6); pointer-events: none; transition: opacity .3s, transform .5s var(--ux-spring); }
+    .u343.show .u343-up { opacity: 1; transform: none; pointer-events: auto; }
+    .u343-up svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+    .u343-ring { fill: none; stroke: var(--ux-accent); stroke-width: 3; stroke-linecap: round; transform: rotate(-90deg); transform-origin: 26px 26px; }
+    .u343-ar { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; transition: opacity .2s; }
+    .u343-rk { opacity: 0; }
+    .u343-rk .b { fill: currentColor; }
+    .u343-rk .w { fill: var(--ux-accent); }
+    .u343-rk .f { fill: #FF922B; transform-box: fill-box; transform-origin: 50% 0; }
+    .u343.fly .u343-ar { opacity: 0; }
+    .u343.fly .u343-rk { opacity: 1; }
+    .u343.fly .u343-rk .f { animation: u343-fl .12s linear infinite alternate; }
+    @keyframes u343-fl { to { transform: scaleY(1.6); } }
+
     @media (max-width: 920px) {
       .layout { grid-template-columns: 1fr; padding: 14px; }
       .sidebar { position: static; }
       .nav { flex-direction: row; flex-wrap: wrap; }
       .flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .shot-grid { grid-template-columns: 1fr; }
+      .u343 { right: 14px; bottom: 14px; }
+    }
+    @media (max-width: 480px) {
+      section.card { padding: 18px 16px; }
+      .hero { padding: 18px 16px; }
+      .u044-a { padding: 0 14px 14px 16px; }
     }
   </style>
 </head>
@@ -281,6 +537,20 @@
           <div class="brand-sub">사용 안내</div>
         </div>
       </div>
+      <!-- Lucian UX/UI Prompt #447 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#447 -->
+      <div class="theme-row">
+        <span class="theme-label" id="theme-label">라이트 모드</span>
+        <div class="ux u447">
+          <button type="button" class="u447-b" role="switch" aria-checked="false" aria-label="다크 모드 전환">
+            <span class="u447-sky"></span>
+            <span class="u447-ngt"></span>
+            <svg class="u447-sr" viewBox="0 0 90 58" aria-hidden="true"><path d="M14 9Q14 14 19 14Q14 14 14 19Q14 14 9 14Q14 14 14 9Z"/><path d="M42 6Q42 10 46 10Q42 10 42 14Q42 10 38 10Q42 10 42 6Z"/><path d="M28 31Q28 35 32 35Q28 35 28 39Q28 35 24 35Q28 35 28 31Z"/><path d="M60 23Q60 26 63 26Q60 26 60 29Q60 26 57 26Q60 26 60 23Z"/><circle cx="7" cy="31" r="1.3"/><circle cx="50" cy="42" r="1.1"/><circle cx="68" cy="10" r="1.3"/><circle cx="36" cy="51" r="1"/><circle cx="76" cy="38" r="1"/></svg>
+            <span class="u447-halo"><i></i><i></i><i></i></span>
+            <svg class="u447-cl" viewBox="0 0 136 68" aria-hidden="true"><g fill="#CFE7FF"><circle cx="34" cy="46" r="18"/><circle cx="58" cy="36" r="20"/><circle cx="86" cy="40" r="18"/><circle cx="110" cy="28" r="21"/><circle cx="132" cy="40" r="18"/></g><g fill="#FFFFFF"><circle cx="22" cy="60" r="16"/><circle cx="46" cy="52" r="18"/><circle cx="74" cy="56" r="18"/><circle cx="98" cy="46" r="19"/><circle cx="124" cy="54" r="19"/></g></svg>
+            <span class="u447-th"><svg viewBox="0 0 62 62" aria-hidden="true"><circle cx="22" cy="24" r="6.5"/><circle cx="40" cy="38" r="8"/><circle cx="39" cy="18" r="3.6"/></svg></span>
+          </button>
+        </div>
+      </div>
       <nav class="nav">
         <a href="#manage">1. 조회 노선 관리</a>
         <a href="#login">2. Sabre 로그인</a>
@@ -290,6 +560,7 @@
         <a href="#schedule">6. 주간 예약 실행 편성</a>
         <a href="#room">7. 팀 노선 공유방</a>
         <a href="#etc">8. 로그 · 트레이 · 단축키</a>
+        <a href="#faq">9. 자주 묻는 질문 (FAQ)</a>
       </nav>
       <div class="nav-sep"></div>
       <a class="repo-link" href="https://github.com/KAKNAKIAK/sabre-auto-lookup/releases/latest" target="_blank" rel="noopener">최신 버전 다운로드</a>
@@ -428,14 +699,20 @@
 
         <figure class="shot">
           <img src="docs/manual_images/06_single_date_result.png" alt="단건 일정 최저가 결과 팝업" />
-          <figcaption><span>조회 완료 팝업 — 상단 ★ 최저가 + 그 외 항공사 비교</span><span>클릭하여 확대</span></figcaption>
+          <figcaption><span>조회 완료 팝업 — 상단 ★ 최저가 비교 · 최저가 조회 노선으로 예약 하기 · 전체 복사</span><span>클릭하여 확대</span></figcaption>
+        </figure>
+
+        <figure class="shot">
+          <img src="docs/manual_images/06b_single_date_reserve.png" alt="최저가 조회 노선으로 예약 하기 팝업" />
+          <figcaption><span>최저가 예약 입력 팝업 — 다중 노선그룹 선택 · 명단 입력 / 명단없음</span><span>클릭하여 확대</span></figcaption>
         </figure>
 
         <ul class="points">
           <li><strong>모드 전환</strong> : 상단 <strong>단건 일정 조회</strong>에 체크하면 <strong>한국출발일 · 한국도착일 · 인원</strong> 입력란과 초록색 <strong>▶ 최저가 확인</strong> 버튼으로 바뀝니다.</li>
           <li><strong>야간 귀국 자동 보정</strong> : 다음 날 새벽 한국에 도착하는 야간편도 한국도착일 기준으로 자동으로 맞춰 조회합니다.</li>
-          <li><strong>견적 복사</strong> : 결과 팝업에서 <strong>최저가 복사</strong> 또는 <strong>전체 복사</strong>를 눌러 바로 붙여넣어 사용하세요.</li>
-          <li><strong>결과 다시보기</strong> : 결과 팝업을 닫은 뒤에도 메인 화면 우측 하단 <strong>로그 보기</strong> 창 하단의 <strong>결과 다시보기</strong> 버튼을 누르면 최근 단건 일정 조회 결과를 다시 열어 복사할 수 있습니다. (로그 <strong>비우기</strong> 후에도 유지)</li>
+          <li><strong>견적 복사</strong> : 결과 팝업 하단의 <strong>전체 복사</strong>를 눌러 바로 붙여넣어 사용하세요.</li>
+          <li><strong>최저가 조회 노선으로 예약 하기</strong> : 결과 팝업에서 <strong>최저가 조회 노선으로 예약 하기</strong>를 누르면 예약 입력 창이 열립니다. 2개 이상 노선그룹을 함께 조회한 경우 상단 드롭다운에서 예약할 노선그룹의 최저가를 선택할 수 있습니다. Sabre 명단 엔트리(예: <code>-LEE/JAEYOUNG MR§-JEONG/CHANYAE MS</code>)를 넣고 <strong>명단 입력</strong>을 누르면 Sabre 창이 전면으로 올라와 최저가 조회 클래스·조회 인원 그대로 출발·귀국 세그와 명단까지 입력되며, <strong>명단없음</strong>을 누르면 출발·귀국 세그까지만 입력됩니다. <em>(예약 저장·발권은 하지 않고 <code>*A</code> 화면 상태로 남겨두므로 담당자가 직접 확인 후 저장합니다.)</em></li>
+          <li><strong>결과 다시보기</strong> : 결과 팝업을 닫은 뒤에도 메인 화면 우측 하단 <strong>로그 보기</strong> 창 하단의 <strong>결과 다시보기</strong> 버튼을 누르면 최근 단건 일정 조회 결과를 다시 열어 복사하거나 예약 입력을 진행할 수 있습니다. (로그 <strong>비우기</strong> 후에도 유지)</li>
         </ul>
       </section>
 
@@ -534,12 +811,60 @@
             <tr><td><kbd>Ctrl+R</kbd></td><td>설정 &gt; 조회 노선 관리</td></tr>
             <tr><td><kbd>Ctrl+B</kbd></td><td>설정 &gt; 노선 백업 관리</td></tr>
             <tr><td><kbd>Ctrl+T</kbd></td><td>설정 &gt; 주간 예약 실행 편성</td></tr>
+            <tr><td><kbd>Ctrl+Shift+D</kbd></td><td>설정 &gt; 다크 모드 전환</td></tr>
             <tr><td><kbd>Ctrl+Z</kbd></td><td>조회 노선 관리 되돌리기 (최대 50단계)</td></tr>
             <tr><td><kbd>F2</kbd> / <kbd>Enter</kbd> / <kbd>Esc</kbd></td><td>노선 행 수정 / 저장 / 취소</td></tr>
             <tr><td><kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd></td><td>셀 복사 / 엑셀 다중 붙여넣기</td></tr>
             <tr><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>수정 중인 칸의 맨 앞 / 맨 끝 이동</td></tr>
           </tbody>
         </table>
+
+        <!-- Lucian UX/UI Prompt #008 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#008 -->
+        <div class="ux u008" style="margin-top: 20px;">
+          <div class="u008-tabs" role="tablist" aria-label="자주 쓰는 CLI 명령어">
+            <button class="u008-tab" type="button" role="tab" aria-selected="true" data-cmd="python -X utf8 sabre_cli.py --list">노선 목록</button>
+            <button class="u008-tab" type="button" role="tab" aria-selected="false" data-cmd="python -X utf8 sabre_cli.py --login">Sabre 로그인</button>
+            <button class="u008-tab" type="button" role="tab" aria-selected="false" data-cmd="python -X utf8 sabre_cli.py --room-status">공유방 상태</button>
+            <button class="u008-tab" type="button" role="tab" aria-selected="false" data-cmd="python -X utf8 sabre_cli.py --all">전체 조회</button>
+          </div>
+          <div class="u008-box">
+            <code class="u008-code"><em aria-hidden="true">&gt;</em><span class="u008-cmd">python -X utf8 sabre_cli.py --list</span></code>
+            <button class="u008-btn" type="button" aria-label="CLI 명령어 복사">
+              <svg class="u008-cp" viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/></svg>
+              <svg class="u008-ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 12.5l4.2 4.2L18.5 8"/></svg>
+            </button>
+            <span class="u008-tip" role="status"></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 9. 자주 묻는 질문 (FAQ) -->
+      <section class="card" id="faq">
+        <div class="sec-head">
+          <span class="sec-num">9</span>
+          <h2>자주 묻는 질문 (FAQ)</h2>
+        </div>
+        <p class="lead">실무에서 자주 문의하시는 동작 방식과 안전 규칙을 정리했습니다. 질문을 클릭하거나 방향키로 펼쳐 확인하세요.</p>
+
+        <!-- Lucian UX/UI Prompt #044 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#044 -->
+        <div class="ux u044">
+          <div class="u044-it open">
+            <button class="u044-q" type="button" aria-expanded="true"><span class="u044-n">01</span><span class="u044-t">예약 저장이나 발권이 실수로 진행되지는 않나요?</span><span class="u044-pm" aria-hidden="true"></span></button>
+            <div class="u044-body" role="region"><div><div class="u044-a"><p>절대 진행되지 않습니다. 이 프로그램은 운임 조회 전용이며 <code>E</code>, <code>ER</code>, <code>ET</code>, <code>RF</code> 같은 예약 저장·발권 명령은 전송하지 않습니다. 조회가 끝나면 항상 <code>I</code>(무시)로 정리합니다.</p><a href="#login">로그인·안심 사용 안내 보기 <i aria-hidden="true">→</i></a></div></div></div>
+          </div>
+          <div class="u044-it">
+            <button class="u044-q" type="button" aria-expanded="false"><span class="u044-n">02</span><span class="u044-t">창 닫기(X)를 눌렀는데 프로그램이 완전히 꺼지지 않아요.</span><span class="u044-pm" aria-hidden="true"></span></button>
+            <div class="u044-body" role="region"><div><div class="u044-a"><p>실수로 닫아도 작업이 끊기지 않도록 Windows 시스템 트레이로 숨겨집니다. 트레이 아이콘을 클릭하면 다시 열리며, 완전히 종료하려면 <kbd>Ctrl+Q</kbd> 또는 트레이 우클릭 → <strong>종료</strong>를 선택하세요.</p><a href="#etc">트레이 · 단축키 안내 보기 <i aria-hidden="true">→</i></a></div></div></div>
+          </div>
+          <div class="u044-it">
+            <button class="u044-q" type="button" aria-expanded="false"><span class="u044-n">03</span><span class="u044-t">조회 도중 Sabre 세션이 만료되면 처음부터 다시 해야 하나요?</span><span class="u044-pm" aria-hidden="true"></span></button>
+            <div class="u044-body" role="region"><div><div class="u044-a"><p>아니요. 그 시점까지 수집된 날짜를 엑셀에 먼저 저장한 뒤 자동으로 재로그인(Okta 푸시 재전송 포함)하여 끊긴 날짜부터 이어서 조회합니다.</p><a href="#period">기간 일괄 조회 안내 보기 <i aria-hidden="true">→</i></a></div></div></div>
+          </div>
+          <div class="u044-it">
+            <button class="u044-q" type="button" aria-expanded="false"><span class="u044-n">04</span><span class="u044-t">팀 노선 공유방에서 같은 노선을 동시에 수정하면 어떻게 되나요?</span><span class="u044-pm" aria-hidden="true"></span></button>
+            <div class="u044-body" role="region"><div><div class="u044-a"><p>서로 다른 노선의 수정은 3-way 자동 병합됩니다. 같은 노선을 동시에 다르게 수정한 경우에만 자동으로 덮어쓰지 않고 충돌 선택 창을 띄워 안전하게 고를 수 있습니다.</p><a href="#room">팀 노선 공유방 안내 보기 <i aria-hidden="true">→</i></a></div></div></div>
+          </div>
+        </div>
       </section>
 
       <footer>
@@ -548,31 +873,184 @@
     </main>
   </div>
 
+  <!-- Lucian UX/UI Prompt #343 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#343 -->
+  <div class="ux u343" id="back-to-top">
+    <button class="u343-up" type="button" aria-label="맨 위로 이동">
+      <svg viewBox="0 0 52 52" aria-hidden="true"><circle class="u343-ring" cx="26" cy="26" r="24"/><path class="u343-ar" d="M26 34V18M19 25l7-7 7 7"/><g class="u343-rk"><path class="f" d="M23 33h6l-3 7z"/><path class="b" d="M26 13c4 3 5 9 4 16h-8c-1-7 0-13 4-16z"/><circle class="w" cx="26" cy="22" r="2.2"/><path class="b" d="M22 26l-3 6h4zM30 26l3 6h-4z"/></g></svg>
+    </button>
+  </div>
+
   <div class="lightbox" id="lightbox" aria-hidden="true">
     <img id="lightbox-img" src="" alt="확대 이미지" />
   </div>
 
   <script>
-    const lb = document.getElementById("lightbox");
-    const lbImg = document.getElementById("lightbox-img");
-    document.querySelectorAll(".shot img").forEach((img) => {
-      img.addEventListener("click", () => {
-        lbImg.src = img.src;
-        lbImg.alt = img.alt;
-        lb.classList.add("open");
-        lb.setAttribute("aria-hidden", "false");
+    /* 라이트박스 */
+    (function () {
+      var lb = document.getElementById("lightbox");
+      var lbImg = document.getElementById("lightbox-img");
+      document.querySelectorAll(".shot img").forEach(function (img) {
+        img.addEventListener("click", function () {
+          lbImg.src = img.src;
+          lbImg.alt = img.alt;
+          lb.classList.add("open");
+          lb.setAttribute("aria-hidden", "false");
+        });
       });
-    });
-    lb.addEventListener("click", () => {
-      lb.classList.remove("open");
-      lb.setAttribute("aria-hidden", "true");
-    });
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && lb.classList.contains("open")) {
+      lb.addEventListener("click", function () {
         lb.classList.remove("open");
         lb.setAttribute("aria-hidden", "true");
+      });
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape" && lb.classList.contains("open")) {
+          lb.classList.remove("open");
+          lb.setAttribute("aria-hidden", "true");
+        }
+      });
+    })();
+
+    /* Lucian UX/UI Prompt #447 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#447 */
+    (function () {
+      var b = document.querySelector(".u447-b");
+      var lbl = document.getElementById("theme-label");
+      if (!b) return;
+      var saved = null;
+      try { saved = localStorage.getItem("sabre-manual-theme"); } catch (e) {}
+      var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      function apply(dark) {
+        document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+        b.setAttribute("aria-checked", String(dark));
+        if (lbl) lbl.textContent = dark ? "다크 모드" : "라이트 모드";
       }
-    });
+      apply(saved ? saved === "dark" : prefersDark);
+      b.addEventListener("click", function () {
+        var next = b.getAttribute("aria-checked") !== "true";
+        apply(next);
+        try { localStorage.setItem("sabre-manual-theme", next ? "dark" : "light"); } catch (e) {}
+      });
+    })();
+
+    /* Lucian UX/UI Prompt #008 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#008 */
+    (function () {
+      var root = document.querySelector(".u008");
+      if (!root) return;
+      var btn = root.querySelector(".u008-btn");
+      var cmd = root.querySelector(".u008-cmd");
+      var tip = root.querySelector(".u008-tip");
+      var tabs = Array.prototype.slice.call(root.querySelectorAll(".u008-tab"));
+      var t = 0;
+      var rm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      tip.textContent = "";
+      function write(s) {
+        try { if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(s).catch(function () {}); } catch (e) {}
+        try {
+          var ta = document.createElement("textarea");
+          ta.value = s;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+        } catch (e) {}
+        return Promise.resolve();
+      }
+      btn.addEventListener("click", function () {
+        write(cmd.textContent);
+        clearTimeout(t);
+        root.classList.remove("is-copied");
+        void root.offsetWidth;
+        root.classList.add("is-copied");
+        tip.textContent = "복사됨";
+        t = setTimeout(function () {
+          if (root.isConnected) { root.classList.remove("is-copied"); tip.textContent = ""; }
+        }, 1800);
+      });
+      tabs.forEach(function (tab, i) {
+        tab.addEventListener("click", function () { select(i); });
+        tab.addEventListener("keydown", function (e) {
+          var d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+          if (d) { e.preventDefault(); var n = (i + d + tabs.length) % tabs.length; select(n); tabs[n].focus(); }
+        });
+      });
+      function select(i) {
+        tabs.forEach(function (tb, k) { tb.setAttribute("aria-selected", String(k === i)); tb.tabIndex = k === i ? 0 : -1; });
+        cmd.textContent = tabs[i].dataset.cmd;
+        if (cmd.animate && !rm) cmd.animate([{ transform: "translateY(-60%)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 360, easing: "cubic-bezier(.34,1.45,.64,1)" });
+      }
+      tabs.forEach(function (tb, k) { tb.tabIndex = k === 0 ? 0 : -1; });
+    })();
+
+    /* Lucian UX/UI Prompt #044 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#044 */
+    (function () {
+      var root = document.querySelector(".u044");
+      if (!root) return;
+      var items = Array.prototype.slice.call(root.querySelectorAll(".u044-it"));
+      var qs = items.map(function (it) { return it.querySelector(".u044-q"); });
+      var uid = "u044-" + Math.random().toString(36).slice(2, 7);
+      items.forEach(function (it, i) {
+        var q = qs[i], body = it.querySelector(".u044-body");
+        q.id = uid + "-q" + i; body.id = uid + "-a" + i;
+        q.setAttribute("aria-controls", body.id); body.setAttribute("aria-labelledby", q.id);
+      });
+      function set(it, open) {
+        it.classList.toggle("open", open);
+        it.querySelector(".u044-q").setAttribute("aria-expanded", String(open));
+        var link = it.querySelector(".u044-a a");
+        if (link) link.tabIndex = open ? 0 : -1;
+      }
+      items.forEach(function (it, i) {
+        set(it, it.classList.contains("open"));
+        qs[i].addEventListener("click", function () {
+          var willOpen = !it.classList.contains("open");
+          items.forEach(function (o) { if (o !== it) set(o, false); });
+          set(it, willOpen);
+        });
+        qs[i].addEventListener("keydown", function (e) {
+          var n = e.key === "ArrowDown" ? i + 1 : e.key === "ArrowUp" ? i - 1 : e.key === "Home" ? 0 : e.key === "End" ? qs.length - 1 : -2;
+          if (n === -2) return;
+          e.preventDefault();
+          qs[(n + qs.length) % qs.length].focus();
+        });
+      });
+    })();
+
+    /* Lucian UX/UI Prompt #343 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#343 */
+    (function () {
+      var root = document.getElementById("back-to-top");
+      if (!root) return;
+      var up = root.querySelector(".u343-up"), ring = root.querySelector(".u343-ring"), rk = root.querySelector(".u343-rk");
+      var rm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      var C = 2 * Math.PI * 24, raf = 0, flying = false;
+      ring.style.strokeDasharray = C;
+      function draw() {
+        raf = 0;
+        var max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        var y = window.scrollY || document.documentElement.scrollTop || 0;
+        var p = max ? Math.min(1, y / max) : 0;
+        ring.style.strokeDashoffset = (C * (1 - p)).toFixed(1);
+        if (!flying) root.classList.toggle("show", y > 220);
+      }
+      window.addEventListener("scroll", function () { if (!raf) raf = requestAnimationFrame(draw); }, { passive: true });
+      window.addEventListener("resize", function () { if (!raf) raf = requestAnimationFrame(draw); }, { passive: true });
+      up.addEventListener("click", function () {
+        if (flying) return;
+        flying = true;
+        root.classList.add("fly");
+        var from = window.scrollY || document.documentElement.scrollTop || 0;
+        var t0 = performance.now(), D = rm ? 1 : 850;
+        if (!rm && rk.animate) rk.animate([{ transform: "none" }, { transform: "translateY(4px)", offset: 0.15 }, { transform: "translateY(-260px)" }], { duration: 850, easing: "cubic-bezier(.6,0,.8,.4)" });
+        (function f(now) {
+          if (!root.isConnected) return;
+          var k = Math.min(1, Math.max(0, (now - t0) / D));
+          var e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+          window.scrollTo(0, from * (1 - e));
+          if (k < 1) { requestAnimationFrame(f); return; }
+          setTimeout(function () { flying = false; root.classList.remove("fly"); draw(); }, 200);
+        })(t0);
+      });
+      draw();
+    })();
   </script>
 </body>
 </html>

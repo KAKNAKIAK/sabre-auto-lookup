@@ -70,6 +70,31 @@ SESSION_EXPIRED_JS = """(()=>/session\s+expired|timed\s+out|sign\s+in\s+again|re
 # shortcut: 팝업은 X/Close/닫기 버튼만 인식, 다른 형태의 팝업이 나오면 선택자 추가
 
 
+def _strip_cmd_echo(txt: str, cmd: str) -> str:
+    """Sabre UI 출력에서 명령 에코 줄(¥/‡/§/«/» 변형 포함)을 제거하고 실제 응답 본문만 반환한다."""
+    raw = (txt or "").replace("«", "").replace("»", "")
+    if not raw.strip():
+        return ""
+    norm_cmd = re.sub(r"[¥‡§\s]+", "", (cmd or "").upper())
+    lines = raw.splitlines()
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    if lines and norm_cmd:
+        first_norm = re.sub(r"[¥‡§\s]+", "", lines[0].upper())
+        if first_norm == norm_cmd:
+            lines.pop(0)
+        elif first_norm.startswith(norm_cmd) and len(first_norm) - len(norm_cmd) <= 2:
+            lines.pop(0)
+    return "\n".join(lines).strip()
+
+
+def _diag_snippet(txt: str, limit: int = 120) -> str:
+    """진단 로그용 안전한 한 줄 요약(제어문자 제거, 길이 제한)."""
+    clean = re.sub(r"[\x00-\x1f\x7f]+", " ", txt or "")
+    clean = re.sub(r"\s+", " ", clean).strip()
+    return clean[:limit] if clean else "(빈 응답)"
+
+
 class SessionExpired(RuntimeError):
     pass
 
@@ -176,6 +201,18 @@ class Terminal(Page):
         except Exception:
             pass
 
+    def restore(self) -> None:
+        try:
+            win_id = self.send("Browser.getWindowForTarget").get("result", {}).get("windowId")
+            if win_id is not None:
+                self.send("Browser.setWindowBounds", {"windowId": win_id, "bounds": {"windowState": "normal"}})
+        except Exception:
+            pass
+        try:
+            self.send("Page.bringToFront")
+        except Exception:
+            pass
+
     def api_cmd(self, text: str) -> str:
         """페이지 내부 메모리 토큰을 재사용해 NGV://POS/SEND로 직접 호스트 명령을 실행한다."""
         js = f"""(async () => {{
@@ -251,8 +288,8 @@ class Terminal(Page):
             raise RuntimeError(f"api_err:{err}")
         return out
 
-    def ui_cmd(self, text: str, timeout: float = 30.0, settle: float = 0.25) -> str:
-        """명령을 보내고 새 응답이 다 그려질 때(두 번 연속 같은 내용)까지 기다린다."""
+    def ui_cmd(self, text: str, timeout: float = 30.0, settle: float = 0.25, ready_check=None) -> str:
+        """명령을 보내고 에코를 제외한 실제 새 응답이 다 그려질 때까지 기다린다."""
         if self.eval(SESSION_EXPIRED_JS):
             raise SessionExpired("Sabre 세션 만료 모달이 표시되었습니다.")
         self.eval(MARK_JS)
@@ -263,7 +300,7 @@ class Terminal(Page):
             self.send("Input.dispatchKeyEvent", {"type": kind, "key": "Enter", "code": "Enter",
                                                  "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13,
                                                  **({"text": "\r"} if kind == "keyDown" else {})})
-        deadline, prev = time.monotonic() + timeout, None
+        deadline, prev, stable = time.monotonic() + timeout, None, 0
         while time.monotonic() < deadline:
             time.sleep(settle)
             if self.eval(SESSION_EXPIRED_JS):
@@ -271,13 +308,24 @@ class Terminal(Page):
             txt = self.eval(NEW_TEXT_JS) or ""
             if SESSION_EXPIRY_RE.search(txt):
                 raise SessionExpired("Sabre 세션이 만료되었습니다. 다시 로그인하세요.")
-            body = txt.replace(text, "", 1).replace("«", "").strip()
-            if body and txt == prev:
-                return txt
-            prev = txt
+            body = _strip_cmd_echo(txt, text)
+            if not body:
+                prev = txt
+                stable = 0
+                continue
+            if txt == prev:
+                stable += 1
+                if ready_check is None or ready_check(body):
+                    return txt
+                # ready_check가 아직 미충족이어도 충분히 오래 동일 텍스트가 유지되면(오류/예외 응답) 반환한다.
+                if stable >= 4:
+                    return txt
+            else:
+                prev = txt
+                stable = 0
         raise TimeoutError(f"응답 없음: {text}")
 
-    def cmd(self, text: str, timeout: float = 30.0, settle: float = 0.25) -> str:
+    def cmd(self, text: str, timeout: float = 30.0, settle: float = 0.25, ready_check=None) -> str:
         if self.mode == "API":
             try:
                 return self.api_cmd(text)
@@ -286,16 +334,32 @@ class Terminal(Page):
             except Exception:
                 # 토큰 갱신 또는 구조 변경 시 UI로 1회 재캡처 후, 여전히 안 되면 CDP UI 모드로 폴백
                 self.eval("window.__sfTpl=null")
-                out = self.ui_cmd(text, timeout=timeout, settle=settle)
+                out = self.ui_cmd(text, timeout=timeout, settle=settle, ready_check=ready_check)
                 if not self.eval("!!window.__sfTpl"):
                     self.mode = "CDP"
                 return out
-        return self.ui_cmd(text, timeout=timeout, settle=settle)
+        return self.ui_cmd(text, timeout=timeout, settle=settle, ready_check=ready_check)
+
+
+def _avail_ready(body: str) -> bool:
+    """가용조회 UI 응답 본문이 실제로 로드되었는지 판정한다."""
+    if c.parse_availability(body):
+        return True
+    up = body.upper()
+    return bool(AVAIL_EMPTY_RE.search(up) or re.search(r"NO\s+MORE|END\s+OF|INVALID|CHECK|ERROR|RESTRICTED", up))
 
 
 def find_flight(term: Terminal, command: str, airline: str, number: int, day: str, settle: float) -> dict | None:
     term._avail_valid = False
-    text = term.cmd(command, settle=settle)
+    term._last_avail_text = ""
+    if getattr(term, "mode", "API") == "CDP":
+        try:
+            text = term.cmd(command, settle=settle, ready_check=_avail_ready)
+        except TypeError:
+            text = term.cmd(command, settle=settle)
+    else:
+        text = term.cmd(command, settle=settle)
+    term._last_avail_text = text
     if day not in text:
         return None
     seen_lines: set[int] = set()
@@ -316,7 +380,14 @@ def find_flight(term: Terminal, command: str, airline: str, number: int, day: st
         if page_idx == 3:
             term._avail_valid = had_rows
             return None
-        text = term.cmd("1*", settle=settle)  # 지정편이 첫 화면에 없으면 다음 페이지
+        if getattr(term, "mode", "API") == "CDP":
+            try:
+                text = term.cmd("1*", settle=settle, ready_check=_avail_ready)
+            except TypeError:
+                text = term.cmd("1*", settle=settle)
+        else:
+            text = term.cmd("1*", settle=settle)  # 지정편이 첫 화면에 없으면 다음 페이지
+        term._last_avail_text = text
         if "NO MORE" in text.upper() or "END OF" in text.upper():
             term._avail_valid = had_rows
             return None
@@ -775,6 +846,15 @@ def _query_roundtrip_detail(
             detail = c.parse_quote_detail(raw_wp, seg_text=term.cmd("*I"))
         except Exception:
             pass
+    if detail is not None:
+        detail["depDate"] = dep.isoformat()
+        detail["retDate"] = ret_dep.isoformat()
+        seg_text = "\n".join(detail.get("segments") or [])
+        c1, c2 = c.parse_booked_classes(seg_text or raw_wp, route.get("airline", ""))
+        if c1:
+            detail["depClass"] = c1
+        if c2:
+            detail["retClass"] = c2
     return fare, detail
 
 
@@ -832,6 +912,147 @@ def run_single_date(planned: list[tuple[dict, int, date, date]], log, stop: thre
             term.cmd("I")
         except Exception:
             pass
+        term.close()
+
+
+NAME_ENTRY_FAIL_RE = re.compile(
+    r"\b(INVALID|FORMAT|RESTRICTED|CHECK\s+NAME|UNABLE|TOO\s+MANY\s+NAMES|NOT\s+ALLOWED)\b",
+    re.I,
+)
+
+
+def _sell_exact_segments(term: Terminal, plan: dict, settle: float = 0.25, log=None) -> str:
+    """최저가 조회된 출발·귀국 클래스와 인원으로 두 세그를 잡는다(저장·발권 명령 없음)."""
+    log_fn = log or (lambda *_a, **_kw: None)
+    airline = str(plan["airline"]).strip().upper()
+    org = str(plan["origin"]).strip().upper()
+    dst = str(plan["destination"]).strip().upper()
+    out_no = c.flight_no(plan["depFlight"], airline)
+    ret_no = c.flight_no(plan["retFlight"], airline)
+    dep_cls = str(plan["depClass"]).strip().upper()
+    ret_cls = str(plan["retClass"]).strip().upper()
+    pax = max(1, int(plan.get("pax") or 1))
+    dep_d = plan["depDate"] if isinstance(plan["depDate"], date) else date.fromisoformat(str(plan["depDate"]))
+    ret_d = plan["retDate"] if isinstance(plan["retDate"], date) else date.fromisoformat(str(plan["retDate"]))
+    d1, d2 = c.ddmmm(dep_d), c.ddmmm(ret_d)
+
+    if "IGD" not in term.cmd("I", settle=settle).upper():
+        raise RuntimeError("여정 초기화(I) 응답이 없습니다.")
+
+    sell_pair = f"0{airline}{out_no}{dep_cls}{d1}{org}{dst}NN{pax}§0{airline}{ret_no}{ret_cls}{d2}{dst}{org}NN{pax}"
+    ch = term.cmd(sell_pair, settle=settle)
+    if ch.strip() and not LONG_SELL_FAIL_RE.search(ch):
+        if (
+            c.sell_state(ch, airline, out_no, d1, pax=pax, cls=dep_cls) == "ok"
+            and c.sell_state(ch, airline, ret_no, d2, pax=pax, cls=ret_cls) == "ok"
+        ):
+            return ch
+        # UI 축약 확인 응답(예: 'SEG 2 SS T')인 경우 I로 지우지 않고 *I로 실제 여정 2줄을 검증한다.
+        itin = term.cmd("*I", settle=settle)
+        if (
+            c.sell_state(itin, airline, out_no, d1, pax=pax, cls=dep_cls) == "ok"
+            and c.sell_state(itin, airline, ret_no, d2, pax=pax, cls=ret_cls) == "ok"
+        ):
+            log_fn("Long Sell 축약 응답 확인(*I 여정 2세그 검증 완료)")
+            return itin
+        log_fn(f"Long Sell *I 검증 미충족 -> 가용조회 Short Sell 폴백 ({_diag_snippet(itin)})")
+    else:
+        log_fn(f"Long Sell 응답 실패 -> 가용조회 Short Sell 폴백 ({_diag_snippet(ch)})")
+
+    # Long Sell이 거절되었거나 *I 검증에 실패하면 가용조회 Short Sell로 정확히 재시도한다.
+    if "IGD" not in term.cmd("I", settle=settle).upper():
+        raise RuntimeError("여정 초기화(I) 재시도 응답이 없습니다.")
+
+    outputs: list[str] = []
+    for leg, d, d_str, frm, to, no, cls in (
+        ("출국편", dep_d, d1, org, dst, out_no, dep_cls),
+        ("귀국편", ret_d, d2, dst, org, ret_no, ret_cls),
+    ):
+        row = find_flight(term, f"1{d_str}{frm}{to}¥{airline}", airline, no, d_str, settle)
+        if row is None:
+            avail_diag = _diag_snippet(getattr(term, "_last_avail_text", ""))
+            log_fn(f"{leg} 가용조회 미탐지 진단: {avail_diag}")
+            raise RuntimeError(f"{leg} 편명을 가용 화면에서 찾지 못했습니다 ({d_str} {airline}{no}).")
+        rem = row["classes"].get(cls, 0)
+        if rem < pax:
+            raise RuntimeError(f"{leg} 최저가 클래스({cls}) 잔여석이 부족합니다 (필요 {pax}석 / 잔여 {rem}석).")
+        sell_out = term.cmd(f"0{pax}{cls}{row['line']}", settle=settle)
+        if c.sell_state(sell_out, airline, no, d_str, pax=pax, cls=cls) != "ok":
+            # Short Sell에서도 축약 응답이 올 수 있으므로 *I로 한 번 더 확인한다.
+            itin_chk = term.cmd("*I", settle=settle)
+            if c.sell_state(itin_chk, airline, no, d_str, pax=pax, cls=cls) != "ok":
+                head = _diag_snippet(sell_out, 80)
+                raise RuntimeError(f"{leg} 세그 잡기 실패 ({d_str} {airline}{no} {cls} {pax}석: {head})")
+            sell_out = itin_chk
+        outputs.append(sell_out)
+    return "\n".join(outputs)
+
+
+def book_segments_and_names(
+    plan: dict,
+    name_entry: str = "",
+    log=None,
+    stop: threading.Event | None = None,
+    background: bool = False,
+    cfg: dict | None = None,
+) -> dict:
+    """최저가 노선의 출발편 세그 + 귀국편 세그(+ 선택적 명단)까지만 Sabre에 입력한다.
+
+    예약 저장·발권 명령(E/ER/ET/RF)은 절대 전송하지 않으며, 완료 후 담당자가 이어서 작업할 수 있게
+    마지막 여정 정리(I)도 호출하지 않고 세션을 유지한 채 연결만 닫는다.
+    """
+    log_fn = log or (lambda *_a, **_kw: None)
+    stop_ev = stop or threading.Event()
+    normalized_names = c.normalize_name_entries(name_entry)
+
+    dep_d = plan["depDate"] if isinstance(plan["depDate"], date) else date.fromisoformat(str(plan["depDate"]))
+    ret_d = plan["retDate"] if isinstance(plan["retDate"], date) else date.fromisoformat(str(plan["retDate"]))
+    dep_cls = str(plan["depClass"]).strip().upper()
+    ret_cls = str(plan["retClass"]).strip().upper()
+    pax = max(1, int(plan.get("pax") or 1))
+    label = f"{plan.get('routeGroup', '')} {plan.get('flightPair', '')} ({dep_d.isoformat()} {dep_cls} / {ret_d.isoformat()} {ret_cls}, {pax}명)"
+    log_fn(f"최저가 예약 입력 시작 (포그라운드 화면): {label}" + (" · 명단 포함" if normalized_names else " · 명단없음"))
+
+    # 예약 입력은 백그라운드 API로 숨겨서 실행하지 않고 항상 Sabre 화면을 전면 복원해 UI 입력으로 진행한다.
+    term = _connect_or_relogin(cfg, log_fn, stop_ev, background=False, force_relogin=False)
+    try:
+        display_out = ""
+        for attempt in range(2):
+            try:
+                term.mode = "CDP"
+                term.restore()
+                _sell_exact_segments(term, plan, settle=0.25, log=log_fn)
+                log_fn(f"출발·귀국 세그 입력 완료: {dep_cls}/{ret_cls} ({pax}명)")
+                if normalized_names:
+                    name_out = term.cmd(normalized_names, settle=0.25)
+                    if NAME_ENTRY_FAIL_RE.search(name_out):
+                        head = next((ln.strip() for ln in name_out.splitlines() if ln.strip()), "응답 오류")[:80]
+                        raise RuntimeError(f"명단 엔트리 입력 오류: {head}")
+                    log_fn("명단 엔트리 입력 완료")
+                display_out = term.cmd("*A", settle=0.25)
+                break
+            except SessionExpired as exc:
+                if not cfg or stop_ev.is_set() or attempt >= 1:
+                    raise
+                log_fn(f"예약 입력 중 세션 만료({exc}) -> 자동 재로그인")
+                term.close()
+                term = _connect_or_relogin(cfg, log_fn, stop_ev, background=False, force_relogin=True)
+        return {
+            "ok": True,
+            "routeGroup": plan.get("routeGroup", ""),
+            "flightPair": plan.get("flightPair", ""),
+            "depDate": dep_d.isoformat(),
+            "retDate": ret_d.isoformat(),
+            "depClass": dep_cls,
+            "retClass": ret_cls,
+            "pax": pax,
+            "fare": plan.get("fare"),
+            "namesEntered": bool(normalized_names),
+            "nameEntry": normalized_names,
+            "summary": display_out,
+        }
+    finally:
+        # 담당자가 Sabre 화면에서 이어서 예약 저장할 수 있도록 I(Ignore)를 보내지 않는다.
         term.close()
 
 

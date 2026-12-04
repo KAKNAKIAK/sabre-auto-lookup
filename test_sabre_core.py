@@ -992,11 +992,11 @@ class CoreTest(unittest.TestCase):
             settings_items = [a for a in gui.settings_menu.actions() if not a.isSeparator()]
             self.assertEqual(
                 [a.text() for a in settings_items],
-                ["로그인 정보", "엑셀 저장 경로", "조회 노선 관리", "노선 백업 관리", "팀 노선 공유방 관리", "방 노선 변경 이력", "주간 예약 실행 편성"],
+                ["로그인 정보", "엑셀 저장 경로", "조회 노선 관리", "노선 백업 관리", "팀 노선 공유방 관리", "방 노선 변경 이력", "주간 예약 실행 편성", "다크 모드"],
             )
             self.assertEqual(
                 [a.shortcut().toString() for a in settings_items],
-                ["Ctrl+L", "Ctrl+E", "Ctrl+R", "Ctrl+B", "Ctrl+G", "Ctrl+H", "Ctrl+T"],
+                ["Ctrl+L", "Ctrl+E", "Ctrl+R", "Ctrl+B", "Ctrl+G", "Ctrl+H", "Ctrl+T", "Ctrl+Shift+D"],
             )
             dlg = app_mod.LoginDialog(gui, saved_cfg={"agentId": "4028", "password": "secret", "pcc": "R4D8", "remember": True}, submit_label="저장")
             self.assertIn("4**8", dlg.saved_summary_text)
@@ -2561,6 +2561,597 @@ class CoreTest(unittest.TestCase):
             self.assertTrue(any('"4028"' in e and 'input[name="group"]' in e for e in evals))
         finally:
             t.find_target, t.Page, t.Terminal.connect, t.time.sleep = orig_find, orig_page, orig_conn, orig_sleep
+
+    def test_lowest_booking_plan_and_name_entry_validation(self):
+        self.assertEqual(
+            c.normalize_name_entries("-LEE/JAEYOUNG MR§-JEONG/CHANYAE MS"),
+            "-LEE/JAEYOUNG MR§-JEONG/CHANYAE MS",
+        )
+        self.assertEqual(
+            c.normalize_name_entries("-LEE/JAEYOUNG MR\n-JEONG/CHANYAE MS"),
+            "-LEE/JAEYOUNG MR§-JEONG/CHANYAE MS",
+        )
+        self.assertEqual(
+            c.normalize_name_entries("-LEE/MINJUN MSTR*C08§-I/LEE/BABY INF*I08§-2LEE/JAEYOUNG MR/CHANYAE MS"),
+            "-LEE/MINJUN MSTR*C08§-I/LEE/BABY INF*I08§-2LEE/JAEYOUNG MR/CHANYAE MS",
+        )
+        self.assertEqual(c.normalize_name_entries("   "), "")
+        for bad in (
+            "ER", "E", "6AGENT§ER", "-LEE/JAEYOUNG MR§ER", "-LEE/JAEYOUNG MR§6A",
+            "-LEE/A MR‡ER", "-LEE/A MR¥ER", "-LEE/A MR\x1b[A", "-/AB", "-LEE/",
+        ):
+            with self.assertRaises(ValueError):
+                c.normalize_name_entries(bad)
+
+        # 멀티 세그 응답(출국 SS2 + 귀국 UC2)에서 귀국이 ok로 오탐되지 않는지 검증
+        mixed_sell = (
+            "1 KE 843K 01DEC 2 ICNTAO SS2  0910 0950\n"
+            "2 KE 844K 04DEC 5 TAOICN UC2  1100 1330"
+        )
+        self.assertEqual(c.sell_state(mixed_sell, "KE", 843, "01DEC", pax=2, cls="K"), "ok")
+        self.assertEqual(c.sell_state(mixed_sell, "KE", 844, "04DEC", pax=2, cls="K"), "sold")
+        self.assertEqual(c.sell_state(mixed_sell, "KE", 843, "01DEC", pax=2, cls="L"), "error")
+
+        r_high = {
+            "routeGroup": "ICN-TAO", "origin": "ICN", "destination": "TAO",
+            "airline": "KE", "depFlight": "KE843", "retFlight": "KE844", "pax": 2,
+        }
+        r_low = {
+            "routeGroup": "ICN-CKG", "origin": "ICN", "destination": "CKG",
+            "airline": "CA", "depFlight": "CA440", "retFlight": "CA439", "pax": 2,
+        }
+        records = [
+            {
+                "route": r_high, "days": 3, "dep": date(2026, 12, 1), "arr": date(2026, 12, 4),
+                "fare": 310000,
+                "detail": {
+                    "base": 250000, "tax": 60000, "total": 310000,
+                    "segments": [
+                        " 1 KE 843K 01DEC 2 ICNTAO SS2  0910 0950",
+                        " 2 KE 844L 04DEC 5 TAOICN SS2  1100 1330",
+                    ],
+                },
+            },
+            {
+                "route": r_low, "days": 3, "dep": date(2026, 12, 1), "arr": date(2026, 12, 4),
+                "fare": 240000,
+                "detail": {
+                    "base": 180000, "tax": 60000, "total": 240000,
+                    "depDate": "2026-12-01", "retDate": "2026-12-03",
+                    "segments": [
+                        " 1 CA 440V 01DEC 2 ICNCKG SS2  2010 2330",
+                        " 2 CA 439W 03DEC 4 CKGICN SS2  2355 0410 04DEC 5",
+                    ],
+                },
+            },
+        ]
+        plan = c.build_lowest_booking_plan(records, date(2026, 12, 1), date(2026, 12, 4))
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["routeGroup"], "ICN-CKG")
+        self.assertEqual(plan["depClass"], "V")
+        self.assertEqual(plan["retClass"], "W")
+        self.assertEqual(plan["depDate"], date(2026, 12, 1))
+        self.assertEqual(plan["retDate"], date(2026, 12, 3))
+        self.assertEqual(plan["pax"], 2)
+        self.assertEqual(plan["fare"], 240000)
+
+        by_grp = c.build_lowest_booking_plans_by_group(records, date(2026, 12, 1), date(2026, 12, 4))
+        self.assertEqual([p["routeGroup"] for p in by_grp], ["ICN-CKG", "ICN-TAO"])
+        self.assertEqual([p["fare"] for p in by_grp], [240000, 310000])
+
+    def test_book_segments_and_names_long_sell_no_names_and_short_sell_fallback(self):
+        import threading
+        import sabre_terminal as t
+
+        plan = {
+            "routeGroup": "ICN-TAO", "flightPair": "KE843/844",
+            "airline": "KE", "origin": "ICN", "destination": "TAO",
+            "depFlight": "KE843", "retFlight": "KE844",
+            "depDate": date(2026, 12, 1), "retDate": date(2026, 12, 3),
+            "depClass": "K", "retClass": "L", "pax": 2, "fare": 210000,
+        }
+
+        class FakeTerm:
+            def __init__(self, fail_long_sell=False):
+                self.mode = "API"
+                self.cmds = []
+                self.ui_cmds = []
+                self.restored = False
+                self.closed = False
+                self.fail_long_sell = fail_long_sell
+
+            def cmd(self, text, **_kw):
+                self.cmds.append(text)
+                if text == "I":
+                    return "IGD"
+                if text.startswith("0KE843K01DECICNTAONN2§0KE844L03DECTAOICNNN2"):
+                    if self.fail_long_sell:
+                        return "UNABLE TO SELL"
+                    return (
+                        "1 KE 843K 01DEC 2 ICNTAO SS2  0910 0950\n"
+                        "2 KE 844L 03DEC 4 TAOICN SS2  1100 1330"
+                    )
+                if text == "101DECICNTAO¥KE":
+                    return "01DEC TUE ICN/Z¥9 TAO/-1\n1KE 843 J4 Y9 K4 L0 ICNTAO 0910 0950"
+                if text == "103DECTAOICN¥KE":
+                    return "03DEC THU TAO/Z¥8 ICN/¥1\n1KE 844 J4 Y9 K4 L3 TAOICN 1100 1330"
+                if text == "02K1":
+                    return "1 KE 843K 01DEC 2 ICNTAO SS2  0910 0950"
+                if text == "02L1":
+                    return "2 KE 844L 03DEC 4 TAOICN SS2  1100 1330"
+                if text.startswith("-"):
+                    return "1.1LEE/JAEYOUNG MR  2.1JEONG/CHANYAE MS"
+                if text == "*A":
+                    return "1.1LEE/JAEYOUNG MR\n1 KE 843K 01DEC ICNTAO SS2"
+                return ""
+
+            def ui_cmd(self, text, **_kw):
+                self.ui_cmds.append(text)
+                return "1.1LEE/JAEYOUNG MR\n1 KE 843K 01DEC ICNTAO SS2"
+
+            def restore(self):
+                self.restored = True
+
+            def minimize(self):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        orig_conn = t._connect_or_relogin
+        try:
+            # 1) Long Sell + 명단 포함 (항상 포그라운드 UI 모드로 전환 후 입력)
+            ft1 = FakeTerm(fail_long_sell=False)
+            t._connect_or_relogin = lambda *_a, **_kw: ft1
+            res1 = t.book_segments_and_names(
+                plan, "-LEE/JAEYOUNG MR§-JEONG/CHANYAE MS", stop=threading.Event(), background=False
+            )
+            self.assertTrue(res1["ok"])
+            self.assertTrue(res1["namesEntered"])
+            self.assertEqual(ft1.mode, "CDP")
+            self.assertTrue(ft1.restored)
+            self.assertEqual(
+                ft1.cmds,
+                [
+                    "I",
+                    "0KE843K01DECICNTAONN2§0KE844L03DECTAOICNNN2",
+                    "-LEE/JAEYOUNG MR§-JEONG/CHANYAE MS",
+                    "*A",
+                ],
+            )
+            self.assertNotIn("ER", ft1.cmds)
+            self.assertNotIn("E", ft1.cmds)
+            self.assertTrue(ft1.closed)
+
+            # 2) Long Sell + 명단없음
+            ft2 = FakeTerm(fail_long_sell=False)
+            t._connect_or_relogin = lambda *_a, **_kw: ft2
+            res2 = t.book_segments_and_names(plan, "", stop=threading.Event(), background=False)
+            self.assertTrue(res2["ok"])
+            self.assertFalse(res2["namesEntered"])
+            self.assertEqual(ft2.mode, "CDP")
+            self.assertTrue(ft2.restored)
+            self.assertEqual(ft2.cmds, ["I", "0KE843K01DECICNTAONN2§0KE844L03DECTAOICNNN2", "*A"])
+
+            # 3) Long Sell 거절 시 가용조회 Short Sell 폴백 (background=True 전달해도 포그라운드 UI 강제)
+            ft3 = FakeTerm(fail_long_sell=True)
+            t._connect_or_relogin = lambda *_a, **_kw: ft3
+            res3 = t.book_segments_and_names(plan, "-LEE/JAEYOUNG MR", stop=threading.Event(), background=True)
+            self.assertTrue(res3["ok"])
+            self.assertEqual(ft3.mode, "CDP")
+            self.assertTrue(ft3.restored)
+            self.assertIn("02K1", ft3.cmds)
+            self.assertIn("02L1", ft3.cmds)
+            self.assertIn("-LEE/JAEYOUNG MR", ft3.cmds)
+            self.assertEqual(ft3.cmds[-1], "*A")  # 마지막 I 없음
+
+            # 4) Long Sell UI 축약 응답('SEG 2 SS T') -> I로 지우지 않고 *I 검증으로 즉시 성공
+            class FakeAbbrTerm(FakeTerm):
+                def cmd(self, text, **_kw):
+                    self.cmds.append(text)
+                    if text == "I":
+                        return "IGD"
+                    if text.startswith("0CA440S18DECICNCKGNN2§0CA439T21DECCKGICNNN2"):
+                        return "SEG 2 SS T"
+                    if text == "*I":
+                        return (
+                            "1 CA 440S 18DEC 5 ICNCKG SS2  1400 1655 /DCCA /E\n"
+                            "2 CA 439T 21DEC 1 CKGICN SS2  0830 1300 /DCCA /E"
+                        )
+                    if text.startswith("-"):
+                        return "1.1LEE/JAEYOUNG MR  2.1JEONG/CHANYEA MS"
+                    if text == "*A":
+                        return "1.1LEE/JAEYOUNG MR\n1 CA 440S 18DEC 5 ICNCKG SS2\n2 CA 439T 21DEC 1 CKGICN SS2"
+                    return ""
+
+            ca_plan = {
+                "routeGroup": "CN-ICN-CKG", "flightPair": "CA440/439",
+                "airline": "CA", "origin": "ICN", "destination": "CKG",
+                "depFlight": "CA440", "retFlight": "CA439",
+                "depDate": date(2026, 12, 18), "retDate": date(2026, 12, 21),
+                "depClass": "S", "retClass": "T", "pax": 2, "fare": 340000,
+            }
+            ft4 = FakeAbbrTerm()
+            t._connect_or_relogin = lambda *_a, **_kw: ft4
+            res4 = t.book_segments_and_names(
+                ca_plan, "-LEE/JAEYOUNG MR§-JEONG/CHANYEA MS", stop=threading.Event(), background=False
+            )
+            self.assertTrue(res4["ok"])
+            self.assertEqual(
+                ft4.cmds,
+                [
+                    "I",
+                    "0CA440S18DECICNCKGNN2§0CA439T21DECCKGICNNN2",
+                    "*I",
+                    "-LEE/JAEYOUNG MR§-JEONG/CHANYEA MS",
+                    "*A",
+                ],
+            )
+            self.assertEqual(ft4.cmds.count("I"), 1)  # 불필요한 재초기화·Short Sell 폴백 없음
+
+            # 5) ui_cmd()가 ¥->‡ 에코 줄만 먼저 떴을 때 조기 리턴하지 않고 실제 가용 화면을 기다리는지 검증
+            polls = iter([
+                "121DECCKGICN‡CA«",
+                "121DECCKGICN‡CA«",
+                "121DECCKGICN‡CA«\n21DEC MON CKG/Z¥8 ICN/¥1\n1CA 439 J4 Y9 S9 T9 CKGICN 0830 1300",
+                "121DECCKGICN‡CA«\n21DEC MON CKG/Z¥8 ICN/¥1\n1CA 439 J4 Y9 S9 T9 CKGICN 0830 1300",
+            ])
+
+            class FakeUiTerm(t.Terminal):
+                def __init__(self):
+                    self.mode = "CDP"
+
+                def eval(self, expr):
+                    if expr == t.SESSION_EXPIRED_JS:
+                        return False
+                    if expr == t.MARK_JS or expr == t.FOCUS_JS:
+                        return True
+                    if expr == t.NEW_TEXT_JS:
+                        return next(polls)
+                    return None
+
+                def send(self, *_a, **_kw):
+                    return {}
+
+            orig_sleep = t.time.sleep
+            t.time.sleep = lambda *_a: None
+            try:
+                ui_term = FakeUiTerm()
+                row = t.find_flight(ui_term, "121DECCKGICN¥CA", "CA", 439, "21DEC", 0.01)
+                self.assertIsNotNone(row)
+                self.assertEqual(row["classes"].get("T"), 9)
+            finally:
+                t.time.sleep = orig_sleep
+        finally:
+            t._connect_or_relogin = orig_conn
+
+    def test_single_date_result_and_reserve_lowest_dialog_gui(self):
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        from sabre_ui import ReserveLowestDialog, SingleDateResultDialog
+
+        qt_app = QApplication.instance() or QApplication([])
+        plan = {
+            "routeGroup": "ICN-TAO", "flightPair": "KE843/844",
+            "airline": "KE", "origin": "ICN", "destination": "TAO",
+            "depFlight": "KE843", "retFlight": "KE844",
+            "depDate": date(2026, 12, 1), "retDate": date(2026, 12, 3),
+            "depClass": "K", "retClass": "L", "pax": 2, "fare": 210000,
+        }
+        dlg_disabled = SingleDateResultDialog(None, "테스트", "결과 없음", lowest_plan=None, on_reserve=None)
+        self.assertEqual(dlg_disabled.reserve_btn.text(), "최저가 조회 노선으로 예약 하기")
+        self.assertFalse(dlg_disabled.reserve_btn.isEnabled())
+        dlg_disabled.close()
+
+        called = []
+        dlg_enabled = SingleDateResultDialog(
+            None, "테스트", "최저가 결과", lowest_plan=plan, on_reserve=lambda p, n: called.append((p, n))
+        )
+        self.assertTrue(dlg_enabled.reserve_btn.isEnabled())
+        from PySide6.QtWidgets import QPushButton
+        res_btn_texts = [b.text() for b in dlg_enabled.findChildren(QPushButton)]
+        self.assertEqual(res_btn_texts, ["최저가 조회 노선으로 예약 하기", "전체 복사"])
+        dlg_enabled.close()
+
+        # 명단 포함 입력 검증 및 버튼 구성 검증
+        rdlg1 = ReserveLowestDialog(None, plan)
+        rdlg_btn_texts = [b.text() for b in rdlg1.findChildren(QPushButton)]
+        self.assertEqual(rdlg_btn_texts, ["명단 입력", "명단없음"])
+        rdlg1.name_edit.setPlainText("-LEE/JAEYOUNG MR§-JEONG/CHANYAE MS")
+        rdlg1._accept_with_names()
+        self.assertEqual(rdlg1.result(), rdlg1.DialogCode.Accepted)
+        self.assertEqual(rdlg1.name_entry, "-LEE/JAEYOUNG MR§-JEONG/CHANYAE MS")
+        rdlg1.close()
+
+        # 명단없음 버튼 동작 검증
+        rdlg2 = ReserveLowestDialog(None, plan)
+        rdlg2.name_edit.setPlainText("-IGNORED/TEST MR")
+        rdlg2._accept_without_names()
+        self.assertEqual(rdlg2.result(), rdlg2.DialogCode.Accepted)
+        self.assertEqual(rdlg2.name_entry, "")
+        rdlg2.close()
+
+        # 다중 노선그룹 선택 드롭다운 검증
+        plan2 = {
+            **plan,
+            "routeGroup": "ICN-CKG", "flightPair": "CA440/439", "airline": "CA",
+            "destination": "CKG", "depFlight": "CA440", "retFlight": "CA439",
+            "depClass": "V", "retClass": "W", "fare": 250000,
+        }
+        rdlg_multi = ReserveLowestDialog(None, [plan, plan2])
+        self.assertIsNotNone(rdlg_multi.group_combo)
+        self.assertEqual(rdlg_multi.group_combo.count(), 2)
+        self.assertEqual(rdlg_multi.selected_plan["routeGroup"], "ICN-TAO")
+        rdlg_multi.group_combo.setCurrentIndex(1)
+        self.assertEqual(rdlg_multi.selected_plan["routeGroup"], "ICN-CKG")
+        self.assertEqual(rdlg_multi.selected_plan["depClass"], "V")
+        rdlg_multi.close()
+
+        # 위험 명령(ER) 차단 검증
+        warnings = []
+        orig_warn = QMessageBox.warning
+        QMessageBox.warning = lambda _p, title, msg: warnings.append((title, msg))
+        try:
+            rdlg3 = ReserveLowestDialog(None, plan)
+            rdlg3.name_edit.setPlainText("-LEE/JAEYOUNG MR§ER")
+            rdlg3._accept_with_names()
+            self.assertNotEqual(rdlg3.result(), rdlg3.DialogCode.Accepted)
+            self.assertTrue(warnings and warnings[0][0] == "명단 형식 오류")
+            rdlg3.close()
+        finally:
+            QMessageBox.warning = orig_warn
+        qt_app.processEvents()
+
+    def test_app_start_reserve_lowest_and_startup_failure_cleanup(self):
+        import time
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        import sabre_app as app_mod
+        import sabre_terminal as t
+
+        qt_app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            routes_p = td_p / "sabre-routes.json"
+            cfg_p = td_p / "sabre-config.json"
+            c.save_routes(routes_p, [
+                {"routeGroup": "ICN-TAO", "origin": "ICN", "destination": "TAO", "region": "칭다오",
+                 "airline": "KE", "depFlight": "KE843", "retFlight": "KE844", "days": [2], "endDate": "2026-12-31"},
+            ])
+            cfg_p.write_text('{"outputRoot": "' + str(td_p).replace("\\", "\\\\") + '"}', encoding="utf-8")
+            orig = (app_mod.ROUTES_PATH, app_mod.CONFIG_PATH, t.book_segments_and_names, QMessageBox.information, QMessageBox.warning)
+            app_mod.ROUTES_PATH = routes_p
+            app_mod.CONFIG_PATH = cfg_p
+            info_msgs, warn_msgs, booked = [], [], []
+            QMessageBox.information = lambda _p, title, msg: info_msgs.append((title, msg))
+            QMessageBox.warning = lambda _p, title, msg: warn_msgs.append((title, msg))
+            plan = {
+                "routeGroup": "ICN-TAO", "flightPair": "KE843/844",
+                "airline": "KE", "origin": "ICN", "destination": "TAO",
+                "depFlight": "KE843", "retFlight": "KE844",
+                "depDate": date(2026, 12, 1), "retDate": date(2026, 12, 3),
+                "depClass": "K", "retClass": "K", "pax": 2, "fare": 320000,
+            }
+            gui = app_mod.App()
+            try:
+                gui._show_single_date_result("최저가 확인", "테스트", plan)
+
+                # 1) 정상 실행: self._logs_dir() 잠금 획득 후 예약 입력 완료 및 잠금 해제
+                def fake_book(p, names="", **_kw):
+                    booked.append((p, names))
+                    return {
+                        "ok": True, "routeGroup": p["routeGroup"], "flightPair": p["flightPair"],
+                        "depDate": "2026-12-01", "retDate": "2026-12-03",
+                        "depClass": "K", "retClass": "K", "pax": 2, "namesEntered": bool(names),
+                    }
+
+                t.book_segments_and_names = fake_book
+                gui.start_reserve_lowest(plan, "-LEE/JAEYOUNG MR§-JEONG/CHANYAE MS")
+                deadline = time.monotonic() + 3.0
+                while gui._reserving and time.monotonic() < deadline:
+                    qt_app.processEvents()
+                    time.sleep(0.02)
+                self.assertFalse(gui._reserving)
+                self.assertEqual(len(booked), 1)
+                self.assertTrue(info_msgs and info_msgs[0][0] == "최저가 예약 입력 완료")
+                self.assertTrue(gui.single_result_win.reserve_btn.isEnabled())
+                self.assertEqual(gui.single_result_win.reserve_btn.text(), "최저가 조회 노선으로 예약 하기")
+                # 잠금 해제 확인
+                probe = c.try_acquire_execution_lock(gui._logs_dir(), source="probe")
+                self.assertIsNotNone(probe)
+                probe.release()
+
+                # 2) 시작 단계(load_cfg) 예외 발생 시에도 잠금 해제·상태·버튼 복구 보장
+                orig_load_cfg = gui.load_cfg
+                gui.load_cfg = lambda: (_ for _ in ()).throw(RuntimeError("cfg boom"))
+                try:
+                    gui.start_reserve_lowest(plan, "")
+                finally:
+                    gui.load_cfg = orig_load_cfg
+                self.assertFalse(gui._reserving)
+                self.assertTrue(gui.single_result_win.reserve_btn.isEnabled())
+                self.assertEqual(gui.single_result_win.reserve_btn.text(), "최저가 조회 노선으로 예약 하기")
+                self.assertTrue(any("cfg boom" in m for _, m in warn_msgs))
+                probe2 = c.try_acquire_execution_lock(gui._logs_dir(), source="probe2")
+                self.assertIsNotNone(probe2)
+                probe2.release()
+            finally:
+                app_mod.ROUTES_PATH, app_mod.CONFIG_PATH, t.book_segments_and_names, QMessageBox.information, QMessageBox.warning = orig
+                gui.close()
+                qt_app.processEvents()
+
+    def test_cli_single_date_and_reserve_lowest(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        import sabre_cli as cli
+        import sabre_terminal as t
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            routes_p = td_p / "sabre-routes.json"
+            c.save_routes(routes_p, [
+                {"routeGroup": "ICN-TAO", "origin": "ICN", "destination": "TAO", "region": "칭다오",
+                 "airline": "KE", "depFlight": "KE843", "retFlight": "KE844", "days": [2], "endDate": "2026-12-31"},
+                {"routeGroup": "ICN-CKG", "origin": "ICN", "destination": "CKG", "region": "중경",
+                 "airline": "CA", "depFlight": "CA440", "retFlight": "CA439", "days": [2], "endDate": "2026-12-31"},
+            ])
+            orig = (cli.LOGS_DIR, t.run_single_date, t.book_segments_and_names)
+            cli.LOGS_DIR = td_p / "logs"
+            booked = []
+
+            def fake_single(planned, *_a, **_kw):
+                out = []
+                for r, days, dep, arr in planned:
+                    if r["airline"] == "CA":
+                        out.append({
+                            "route": r, "days": days, "dep": dep, "arr": arr, "fare": 190000,
+                            "detail": {
+                                "base": 150000, "tax": 40000, "total": 190000,
+                                "depDate": dep.isoformat(), "retDate": arr.isoformat(),
+                                "depClass": "V", "retClass": "W",
+                                "segments": [
+                                    " 1 CA 440V 01DEC 2 ICNCKG SS2  0910 1200",
+                                    " 2 CA 439W 03DEC 4 CKGICN SS2  1300 1730",
+                                ],
+                            },
+                        })
+                    else:
+                        out.append({
+                            "route": r, "days": days, "dep": dep, "arr": arr, "fare": 260000,
+                            "detail": {
+                                "base": 210000, "tax": 50000, "total": 260000,
+                                "depDate": dep.isoformat(), "retDate": arr.isoformat(),
+                                "depClass": "K", "retClass": "L",
+                                "segments": [
+                                    " 1 KE 843K 01DEC 2 ICNTAO SS2  0910 0950",
+                                    " 2 KE 844L 03DEC 4 TAOICN SS2  1100 1330",
+                                ],
+                            },
+                        })
+                return out
+
+            def fake_book(plan, name_entry="", **_kw):
+                booked.append((plan, name_entry))
+                return {
+                    "ok": True, "routeGroup": plan["routeGroup"], "flightPair": plan["flightPair"],
+                    "depDate": plan["depDate"].isoformat(), "retDate": plan["retDate"].isoformat(),
+                    "depClass": plan["depClass"], "retClass": plan["retClass"],
+                    "pax": plan["pax"], "namesEntered": bool(name_entry), "nameEntry": name_entry,
+                }
+
+            t.run_single_date = fake_single
+            t.book_segments_and_names = fake_book
+            try:
+                # 1) 다중 노선그룹 조회 시 --reserve-group 미지정이면 선택 요청 반환(임의 예약 차단)
+                buf0 = io.StringIO()
+                with redirect_stdout(buf0):
+                    rc0 = cli.main([
+                        "--routes", str(routes_p), "--all", "--single-date", "--reserve-lowest",
+                        "--start", "2026-12-01", "--end", "2026-12-03", "--pax", "2",
+                        "--names", "-LEE/JAEYOUNG MR§-JEONG/CHANYAE MS",
+                    ])
+                self.assertEqual(rc0, 1)
+                data0 = json.loads(buf0.getvalue())
+                self.assertFalse(data0["ok"])
+                self.assertTrue(data0["needsGroupSelection"])
+                self.assertEqual(data0["availableGroups"], ["ICN-CKG", "ICN-TAO"])
+                self.assertEqual(len(booked), 0)
+
+                # 2) 다중 노선그룹 조회 시 --reserve-group 으로 지정한 그룹 최저가로 예약 입력
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = cli.main([
+                        "--routes", str(routes_p), "--all", "--single-date", "--reserve-lowest",
+                        "--reserve-group", "ICN-TAO",
+                        "--start", "2026-12-01", "--end", "2026-12-03", "--pax", "2",
+                        "--names", "-LEE/JAEYOUNG MR§-JEONG/CHANYAE MS",
+                    ])
+                self.assertEqual(rc, 0)
+                data = json.loads(buf.getvalue())
+                self.assertTrue(data["ok"])
+                self.assertEqual(data["lowest"]["routeGroup"], "ICN-CKG")
+                self.assertEqual(len(data["lowestByGroup"]), 2)
+                self.assertEqual(len(booked), 1)
+                self.assertEqual(booked[0][0]["routeGroup"], "ICN-TAO")
+                self.assertEqual(booked[0][0]["depClass"], "K")
+                self.assertEqual(booked[0][1], "-LEE/JAEYOUNG MR§-JEONG/CHANYAE MS")
+
+                # 3) 단일 노선그룹 조회 + 명단없음(--names 생략)
+                buf2 = io.StringIO()
+                with redirect_stdout(buf2):
+                    rc2 = cli.main([
+                        "--routes", str(routes_p), "--group", "ICN-CKG", "--reserve-lowest",
+                        "--start", "2026-12-01", "--end", "2026-12-03", "--pax", "2",
+                    ])
+                self.assertEqual(rc2, 0)
+                self.assertEqual(booked[1][0]["routeGroup"], "ICN-CKG")
+                self.assertEqual(booked[1][1], "")
+
+                # 4) 위험 명령(--names ER) 차단
+                buf3 = io.StringIO()
+                with redirect_stdout(buf3):
+                    rc3 = cli.main([
+                        "--routes", str(routes_p), "--group", "ICN-CKG", "--reserve-lowest",
+                        "--start", "2026-12-01", "--end", "2026-12-03", "--names", "ER",
+                    ])
+                self.assertEqual(rc3, 1)
+                self.assertEqual(len(booked), 2)
+            finally:
+                cli.LOGS_DIR, t.run_single_date, t.book_segments_and_names = orig
+
+    def test_ui_theme_toast_and_search_empty_state(self):
+        import sabre_app as app_mod
+        import sabre_ui as ui_mod
+        from PySide6.QtWidgets import QApplication
+
+        qapp = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as td:
+            cfg_p = Path(td) / "sabre-config.json"
+            self.assertEqual(ui_mod.get_ui_theme(path=cfg_p), "light")
+            self.assertEqual(ui_mod.save_ui_theme("dark", path=cfg_p), "dark")
+            self.assertEqual(ui_mod.get_ui_theme(path=cfg_p), "dark")
+            self.assertEqual(ui_mod.apply_theme(qapp, "dark"), "dark")
+            self.assertEqual(ui_mod.apply_theme(qapp, "light"), "light")
+
+            routes_p = Path(td) / "sabre-routes.json"
+            c.save_routes(routes_p, [
+                {
+                    "routeGroup": "ICN-TAO",
+                    "origin": "ICN",
+                    "destination": "TAO",
+                    "airline": "KE",
+                    "depFlight": "KE843",
+                    "retFlight": "KE844",
+                    "days": [2],
+                    "endDate": "2026-12-31",
+                    "enabled": True,
+                }
+            ])
+            orig_routes = app_mod.ROUTES_PATH
+            try:
+                app_mod.ROUTES_PATH = routes_p
+                win = app_mod.App()
+                try:
+                    win.set_ui_theme("dark", persist=False, notify=True)
+                    self.assertEqual(win._ui_theme, "dark")
+                    self.assertTrue(win.dark_mode_action.isChecked())
+                    self.assertIn("라이트", win.theme_btn.text())
+                    self.assertFalse(win._toast.isHidden())
+                    self.assertIn("다크 모드", win._toast._label.text())
+
+                    win.toggle_ui_theme()
+                    self.assertEqual(win._ui_theme, "light")
+                    self.assertFalse(win.dark_mode_action.isChecked())
+
+                    win.main_search_edit.setText("존재하지않는노선XYZ")
+                    self.assertFalse(win.search_empty_card.isHidden())
+                    win.main_search_edit.clear()
+                    self.assertTrue(win.search_empty_card.isHidden())
+                finally:
+                    win.close()
+                    win.deleteLater()
+            finally:
+                app_mod.ROUTES_PATH = orig_routes
+                ui_mod.apply_theme(qapp, "light")
 
 
 if __name__ == "__main__":

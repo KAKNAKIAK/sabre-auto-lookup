@@ -9,10 +9,10 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFormLayout,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
     QPlainTextEdit, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -393,6 +393,411 @@ QPlainTextEdit {
     font-family: "Consolas", "Malgun Gothic", monospace;
     font-size: 12.5px;
 }
+QFrame#EmptyStateCard {
+    background-color: #f8fafc;
+    border: 1px dashed #cbd5e1;
+    border-radius: 12px;
+}
+QFrame#ToastOverlay {
+    background-color: #0f172a;
+    border: 1px solid #334155;
+    border-radius: 10px;
+}
+QFrame#ToastOverlay[kind="success"] {
+    background-color: #064e3b;
+    border: 1px solid #10b981;
+}
+QFrame#ToastOverlay[kind="warn"] {
+    background-color: #78350f;
+    border: 1px solid #f59e0b;
+}
+QFrame#ToastOverlay[kind="error"] {
+    background-color: #7f1d1d;
+    border: 1px solid #f87171;
+}
+QLabel#ToastText {
+    color: #f8fafc;
+    font-size: 12.5px;
+    font-weight: 600;
+}
+"""
+
+# Lucian UX/UI Prompt 다크 테마 토큰(--ux-page #0b0d14, --ux-surface #131620, --ux-surface-2 #1a1e2b) 참고
+APP_DARK_QSS = """
+QMainWindow, QDialog {
+    background-color: #0b0d14;
+    color: #f1f5f9;
+    font-family: "Malgun Gothic", "Segoe UI", sans-serif;
+    font-size: 13px;
+}
+QWidget {
+    color: #f1f5f9;
+    font-family: "Malgun Gothic", "Segoe UI", sans-serif;
+    font-size: 13px;
+}
+QMenuBar {
+    background-color: #131620;
+    border-bottom: 1px solid #23293a;
+    padding: 3px 6px;
+}
+QMenuBar::item {
+    padding: 5px 11px;
+    border-radius: 6px;
+    background: transparent;
+    color: #e2e8f0;
+}
+QMenuBar::item:selected {
+    background-color: #1a1e2b;
+}
+QMenu {
+    background-color: #131620;
+    border: 1px solid #2b3347;
+    border-radius: 8px;
+    padding: 5px;
+}
+QMenu::item {
+    padding: 7px 24px 7px 12px;
+    border-radius: 6px;
+    color: #e2e8f0;
+}
+QMenu::item:selected {
+    background-color: #1e293b;
+    color: #60a5fa;
+}
+QMenu::separator {
+    height: 1px;
+    background: #23293a;
+    margin: 4px 8px;
+}
+QFrame#SurfaceCard, QFrame#PanelBox {
+    background-color: #131620;
+    border: 1px solid #23293a;
+    border-radius: 12px;
+}
+QFrame#PanelHead {
+    background-color: #1a1e2b;
+    border: none;
+    border-bottom: 1px solid #23293a;
+    border-top-left-radius: 11px;
+    border-top-right-radius: 11px;
+}
+QFrame#RouteCard {
+    background-color: #171b27;
+    border: 1px solid #262d40;
+    border-radius: 10px;
+}
+QFrame#RouteCard[active="true"] {
+    background-color: #162238;
+    border: 1px solid #3b82f6;
+}
+QFrame#ScheduleSubRouteBox {
+    background-color: transparent;
+    border: none;
+    border-top: 1px solid #262d40;
+}
+QLabel#SubRouteItem {
+    font-size: 12px;
+    color: #cbd5e1;
+    padding: 2px 4px;
+}
+QFrame#InfoBox {
+    background-color: #1a1e2b;
+    border: 1px solid #2b3a55;
+    border-radius: 8px;
+}
+QLabel#SectionTitle {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #f8fafc;
+}
+QLabel#MutedLabel {
+    font-size: 12px;
+    color: #94a3b8;
+}
+QLabel#FieldLabel {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #cbd5e1;
+}
+QLabel#SummaryPill {
+    background-color: #1e293b;
+    color: #60a5fa;
+    border-radius: 11px;
+    padding: 3px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QLabel#CardTitle {
+    font-size: 13px;
+    font-weight: 700;
+    color: #f1f5f9;
+}
+QLineEdit {
+    background-color: #0f121b;
+    color: #f1f5f9;
+    border: 1px solid #2d3548;
+    border-radius: 7px;
+    padding: 5px 9px;
+    min-height: 20px;
+    selection-background-color: #3b82f6;
+    selection-color: #ffffff;
+}
+QLineEdit:focus {
+    border: 1.5px solid #60a5fa;
+}
+QComboBox {
+    background-color: #0f121b;
+    color: #f1f5f9;
+    border: 1px solid #2d3548;
+    border-radius: 6px;
+    padding: 3px 8px;
+}
+QComboBox:focus {
+    border: 1.5px solid #60a5fa;
+}
+QComboBox QAbstractItemView {
+    background-color: #131620;
+    color: #f1f5f9;
+    border: 1px solid #2b3347;
+    selection-background-color: #1e293b;
+    selection-color: #60a5fa;
+}
+QPushButton {
+    background-color: #1a1e2b;
+    border: 1px solid #2d3548;
+    border-radius: 8px;
+    padding: 6px 13px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #e2e8f0;
+}
+QPushButton:hover {
+    background-color: #23293a;
+    border-color: #475569;
+}
+QPushButton:pressed {
+    background-color: #131620;
+}
+QPushButton:disabled {
+    color: #64748b;
+    background-color: #131620;
+    border-color: #23293a;
+}
+QPushButton#PrimaryBtn {
+    background-color: #2563eb;
+    border-color: #3b82f6;
+    color: #ffffff;
+}
+QPushButton#PrimaryBtn:hover {
+    background-color: #3b82f6;
+    border-color: #60a5fa;
+}
+QPushButton#PrimaryBtn:disabled {
+    background-color: #1e3a5f;
+    border-color: #1e3a5f;
+    color: #94a3b8;
+}
+QPushButton#SuccessBtn {
+    background-color: #16a34a;
+    border-color: #22c55e;
+    color: #ffffff;
+}
+QPushButton#SuccessBtn:hover {
+    background-color: #15803d;
+    border-color: #16a34a;
+}
+QPushButton#SuccessBtn:disabled {
+    background-color: #14532d;
+    border-color: #14532d;
+    color: #94a3b8;
+}
+QPushButton#DangerBtn {
+    background-color: #2c1519;
+    border-color: #7f1d1d;
+    color: #fca5a5;
+}
+QPushButton#DangerBtn:hover {
+    background-color: #3f1d24;
+    border-color: #ef4444;
+}
+QPushButton#DangerBtn:disabled {
+    background-color: #131620;
+    border-color: #23293a;
+    color: #64748b;
+}
+QPushButton#SmallBtn {
+    padding: 4px 10px;
+    border-radius: 7px;
+    font-size: 12px;
+}
+QPushButton#CardToggle {
+    background-color: #1a1e2b;
+    border: 1px solid #2d3548;
+    border-radius: 6px;
+    padding: 2px 9px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #cbd5e1;
+}
+QPushButton#CardToggle:hover {
+    border-color: #60a5fa;
+    color: #60a5fa;
+    background-color: #1e293b;
+}
+QPushButton#CardToggle[active="true"] {
+    background-color: #1e293b;
+    border-color: #3b82f6;
+    color: #60a5fa;
+}
+QPushButton#CardToggle:disabled {
+    background-color: #131620;
+    border-color: #23293a;
+    color: #64748b;
+}
+QPushButton#ScheduleMasterBtn {
+    border-radius: 8px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #ffffff;
+}
+QPushButton#ScheduleMasterBtn[active="true"] {
+    background-color: #16a34a;
+    border-color: #22c55e;
+    color: #ffffff;
+}
+QPushButton#ScheduleMasterBtn[active="true"]:hover {
+    background-color: #15803d;
+}
+QPushButton#ScheduleMasterBtn[active="false"] {
+    background-color: #dc2626;
+    border-color: #ef4444;
+    color: #ffffff;
+}
+QPushButton#ScheduleMasterBtn[active="false"]:hover {
+    background-color: #b91c1c;
+}
+QCheckBox {
+    spacing: 7px;
+    color: #e2e8f0;
+}
+QScrollArea {
+    border: none;
+    background: transparent;
+}
+QWidget#CardsHost {
+    background: transparent;
+}
+QScrollBar:vertical {
+    width: 9px;
+    background: transparent;
+    margin: 2px;
+}
+QScrollBar::handle:vertical {
+    background: #334155;
+    border-radius: 4px;
+    min-height: 28px;
+}
+QScrollBar::handle:vertical:hover {
+    background: #475569;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0px;
+}
+QProgressBar {
+    background-color: #1e293b;
+    border: none;
+    border-radius: 4px;
+    max-height: 8px;
+    min-height: 8px;
+}
+QProgressBar::chunk {
+    background-color: #60a5fa;
+    border-radius: 4px;
+}
+QTableWidget {
+    background-color: #131620;
+    color: #e2e8f0;
+    border: 1px solid #23293a;
+    border-radius: 10px;
+    gridline-color: #1e2433;
+    selection-background-color: #3f1d24;
+    selection-color: #fecaca;
+    outline: 0;
+}
+QTableWidget::item:selected {
+    background-color: #3f1d24;
+    color: #fecaca;
+    border: 1px solid #ef4444;
+}
+QFrame#TableCard {
+    background-color: #131620;
+    border: 1px solid #23293a;
+    border-radius: 10px;
+}
+QTableWidget#ManageTable {
+    border: none;
+    border-top-left-radius: 9px;
+    border-top-right-radius: 9px;
+    border-bottom-left-radius: 0px;
+    border-bottom-right-radius: 0px;
+}
+QFrame#TableBlankZone {
+    background-color: #131620;
+    border: none;
+    border-top: 1px dashed #2d3548;
+    border-bottom-left-radius: 9px;
+    border-bottom-right-radius: 9px;
+}
+QTableWidget::item {
+    padding: 4px 6px;
+}
+QHeaderView::section {
+    background-color: #1a1e2b;
+    color: #cbd5e1;
+    font-weight: 700;
+    font-size: 12px;
+    padding: 7px 4px;
+    border: none;
+    border-right: 1px solid #23293a;
+    border-bottom: 1px solid #23293a;
+}
+QPlainTextEdit {
+    background-color: #090b10;
+    color: #e2e8f0;
+    border: 1px solid #23293a;
+    border-radius: 8px;
+    padding: 8px;
+    font-family: "Consolas", "Malgun Gothic", monospace;
+    font-size: 12.5px;
+}
+QFrame#EmptyStateCard {
+    background-color: #171b27;
+    border: 1px dashed #334155;
+    border-radius: 12px;
+}
+QFrame#ToastOverlay {
+    background-color: #1e293b;
+    border: 1px solid #475569;
+    border-radius: 10px;
+}
+QFrame#ToastOverlay[kind="success"] {
+    background-color: #064e3b;
+    border: 1px solid #34d399;
+}
+QFrame#ToastOverlay[kind="warn"] {
+    background-color: #78350f;
+    border: 1px solid #fbbf24;
+}
+QFrame#ToastOverlay[kind="error"] {
+    background-color: #7f1d1d;
+    border: 1px solid #f87171;
+}
+QLabel#ToastText {
+    color: #f8fafc;
+    font-size: 12.5px;
+    font-weight: 600;
+}
 """
 
 
@@ -739,14 +1144,127 @@ class LogWindow(QDialog):
         self.text_box.verticalScrollBar().setValue(self.text_box.verticalScrollBar().maximum())
 
 
+def _format_booking_plan_summary(plan: dict) -> str:
+    dep_d = plan["depDate"].isoformat() if hasattr(plan["depDate"], "isoformat") else str(plan["depDate"])
+    ret_d = plan["retDate"].isoformat() if hasattr(plan["retDate"], "isoformat") else str(plan["retDate"])
+    fare_val = plan.get("fare")
+    fare_txt = f" · KRW {int(fare_val):,}" if isinstance(fare_val, int) else ""
+    return (
+        f"{plan.get('routeGroup', '')} · {plan.get('flightPair', '')}  |  "
+        f"출발 {dep_d} ({plan.get('depClass', '')}) · 귀국 {ret_d} ({plan.get('retClass', '')})  |  "
+        f"{int(plan.get('pax') or 1)}명{fare_txt}"
+    )
+
+
+class ReserveLowestDialog(QDialog):
+    """최저가 조회 노선의 출발·귀국 세그 및 명단 입력 팝업(다중 노선그룹 시 그룹 선택 제공)."""
+
+    def __init__(self, parent: QWidget | None, plan_or_plans: dict | list[dict]):
+        super().__init__(parent)
+        self.setWindowTitle("최저가 조회 노선으로 예약 하기")
+        self.plans: list[dict] = list(plan_or_plans) if isinstance(plan_or_plans, list) else [plan_or_plans]
+        if not self.plans:
+            raise ValueError("예약할 최저가 노선 정보가 없습니다.")
+        self.selected_plan: dict = self.plans[0]
+        self.plan: dict = self.selected_plan
+        self.name_entry = ""
+        self.group_combo: QComboBox | None = None
+
+        self.resize(600, 320 if len(self.plans) >= 2 else 270)
+        bind_alt_enter(self)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        if len(self.plans) >= 2:
+            grp_lbl = QLabel("예약할 노선그룹의 최저가를 선택하세요:")
+            grp_lbl.setStyleSheet("font-weight: 600;")
+            lay.addWidget(grp_lbl)
+            self.group_combo = QComboBox()
+            for p in self.plans:
+                self.group_combo.addItem(_format_booking_plan_summary(p))
+            self.group_combo.currentIndexChanged.connect(self._on_group_changed)
+            lay.addWidget(self.group_combo)
+
+        self.summary_lbl = QLabel(_format_booking_plan_summary(self.selected_plan))
+        self.summary_lbl.setWordWrap(True)
+        self.summary_lbl.setStyleSheet("font-weight: 600;")
+        lay.addWidget(self.summary_lbl)
+
+        guide_lbl = QLabel("명단 엔트리를 넣어주시면 출도착 세그 및 네임까지 넣어드려요")
+        guide_lbl.setObjectName("FieldLabel")
+        guide_lbl.setWordWrap(True)
+        lay.addWidget(guide_lbl)
+
+        self.name_edit = QPlainTextEdit()
+        self.name_edit.setPlaceholderText("-LEE/JAEYOUNG MR§-JEONG/CHANYAE MS")
+        self.name_edit.setFixedHeight(96)
+        lay.addWidget(self.name_edit)
+
+        bar = QHBoxLayout()
+        bar.addStretch()
+
+        self.submit_btn = QPushButton("명단 입력")
+        self.submit_btn.setObjectName("PrimaryBtn")
+        self.submit_btn.clicked.connect(self._accept_with_names)
+        self.no_name_btn = QPushButton("명단없음")
+        self.no_name_btn.setToolTip("명단 입력 없이 출발편 세그와 귀국편 세그까지만 입력합니다.")
+        self.no_name_btn.clicked.connect(self._accept_without_names)
+        bar.addWidget(self.submit_btn)
+        bar.addWidget(self.no_name_btn)
+        lay.addLayout(bar)
+
+    def _on_group_changed(self, idx: int) -> None:
+        if 0 <= idx < len(self.plans):
+            self.selected_plan = self.plans[idx]
+            self.plan = self.selected_plan
+            self.summary_lbl.setText(_format_booking_plan_summary(self.selected_plan))
+
+    def _accept_without_names(self) -> None:
+        self.name_entry = ""
+        self.accept()
+
+    def _accept_with_names(self) -> None:
+        raw = self.name_edit.toPlainText().strip()
+        if not raw:
+            QMessageBox.warning(self, "명단 입력", "명단 엔트리를 입력하거나 [명단없음] 버튼을 눌러주세요.")
+            self.name_edit.setFocus()
+            return
+        try:
+            self.name_entry = c.normalize_name_entries(raw)
+        except ValueError as exc:
+            QMessageBox.warning(self, "명단 형식 오류", str(exc))
+            self.name_edit.setFocus()
+            return
+        self.accept()
+
+
 class SingleDateResultDialog(QDialog):
     """한날짜 조회 최저가 결과 팝업."""
 
-    def __init__(self, parent: QWidget | None, title: str, body_text: str):
+    def __init__(
+        self,
+        parent: QWidget | None,
+        title: str,
+        body_text: str,
+        *,
+        lowest_plan: dict | None = None,
+        lowest_plans: list[dict] | None = None,
+        on_reserve=None,
+    ):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.resize(720, 480)
+        self.resize(740, 480)
         bind_alt_enter(self)
+        if lowest_plans is not None:
+            self.lowest_plans: list[dict] = list(lowest_plans)
+        elif lowest_plan is not None:
+            self.lowest_plans = [lowest_plan]
+        else:
+            self.lowest_plans = []
+        self.lowest_plan = self.lowest_plans[0] if self.lowest_plans else None
+        self._on_reserve = on_reserve
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 14, 14, 14)
@@ -758,18 +1276,23 @@ class SingleDateResultDialog(QDialog):
         lay.addWidget(self.text_box, 1)
 
         bar = QHBoxLayout()
+        self.reserve_btn = QPushButton("최저가 조회 노선으로 예약 하기")
+        self.reserve_btn.setEnabled(bool(self.lowest_plans and on_reserve))
+        self.reserve_btn.clicked.connect(self._open_reserve_dialog)
+        bar.addWidget(self.reserve_btn)
         bar.addStretch()
-        copy_best_btn = QPushButton("최저가 복사")
-        copy_best_btn.setObjectName("PrimaryBtn")
         copy_all_btn = QPushButton("전체 복사")
-        close_btn = QPushButton("닫기")
-        copy_best_btn.clicked.connect(lambda: QApplication.clipboard().setText(self.text_box.toPlainText().split("\n\n[그 외 조회 결과]")[0].split("\n\n[노선별 조회 결과]")[0]))
+        copy_all_btn.setObjectName("PrimaryBtn")
         copy_all_btn.clicked.connect(lambda: QApplication.clipboard().setText(self.text_box.toPlainText()))
-        close_btn.clicked.connect(self.close)
-        bar.addWidget(copy_best_btn)
         bar.addWidget(copy_all_btn)
-        bar.addWidget(close_btn)
         lay.addLayout(bar)
+
+    def _open_reserve_dialog(self) -> None:
+        if not self.lowest_plans or not self._on_reserve:
+            return
+        dlg = ReserveLowestDialog(self, self.lowest_plans)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._on_reserve(dlg.selected_plan, dlg.name_entry)
 
 
 class EndDatePreviewDialog(QDialog):
@@ -1071,12 +1594,90 @@ class RouteBackupDialog(QDialog):
         QMessageBox.information(self, "복원 완료", f"{len(routes)}개 노선을 복원했습니다.")
 
 
-def apply_theme(app: QApplication) -> None:
+def get_ui_theme(cfg: dict | None = None, path: Path = CONFIG_PATH) -> str:
+    src = cfg if cfg is not None else read_config(path)
+    val = str(src.get("uiTheme") or "light").strip().lower()
+    return "dark" if val == "dark" else "light"
+
+
+def save_ui_theme(theme: str, path: Path = CONFIG_PATH) -> str:
+    normalized = "dark" if str(theme or "").strip().lower() == "dark" else "light"
+    cfg = read_config(path)
+    cfg["uiTheme"] = normalized
+    path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return normalized
+
+
+class ToastOverlay(QFrame):
+    """화면 우측 하단에 잠깐 나타났다 사라지는 비침습 토스트 알림 (Lucian #435 패턴 참고)."""
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setObjectName("ToastOverlay")
+        self.setProperty("kind", "info")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 9, 14, 9)
+        lay.setSpacing(8)
+        self._label = QLabel("")
+        self._label.setObjectName("ToastText")
+        lay.addWidget(self._label)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.hide)
+        self.hide()
+
+    def show_message(self, text: str, *, kind: str = "info", duration_ms: int = 2600) -> None:
+        self._label.setText(str(text))
+        self.setProperty("kind", kind if kind in ("info", "success", "warn", "error") else "info")
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.adjustSize()
+        self.reposition()
+        self.show()
+        self.raise_()
+        self._timer.start(max(600, int(duration_ms)))
+
+    def reposition(self) -> None:
+        p = self.parentWidget()
+        if p is None:
+            return
+        self.adjustSize()
+        x = max(12, p.width() - self.width() - 20)
+        y = max(12, p.height() - self.height() - 48)
+        self.move(x, y)
+
+    def mousePressEvent(self, event) -> None:
+        self._timer.stop()
+        self.hide()
+        super().mousePressEvent(event)
+
+
+def apply_theme(app: QApplication, theme: str | None = None) -> str:
+    mode = "dark" if (theme or get_ui_theme()) == "dark" else "light"
     app.setStyle("Fusion")
-    pal = app.palette()
-    pal.setColor(QPalette.ColorRole.Highlight, QColor("#2563eb"))
-    pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
-    if hasattr(QPalette.ColorRole, "Accent"):
-        pal.setColor(QPalette.ColorRole.Accent, QColor("#2563eb"))
-    app.setPalette(pal)
-    app.setStyleSheet(APP_QSS)
+    pal = QPalette() if mode == "dark" else app.style().standardPalette()
+    if mode == "dark":
+        pal.setColor(QPalette.ColorRole.Window, QColor("#0b0d14"))
+        pal.setColor(QPalette.ColorRole.WindowText, QColor("#f1f5f9"))
+        pal.setColor(QPalette.ColorRole.Base, QColor("#0f121b"))
+        pal.setColor(QPalette.ColorRole.AlternateBase, QColor("#171b27"))
+        pal.setColor(QPalette.ColorRole.ToolTipBase, QColor("#1e293b"))
+        pal.setColor(QPalette.ColorRole.ToolTipText, QColor("#f8fafc"))
+        pal.setColor(QPalette.ColorRole.Text, QColor("#f1f5f9"))
+        pal.setColor(QPalette.ColorRole.Button, QColor("#1a1e2b"))
+        pal.setColor(QPalette.ColorRole.ButtonText, QColor("#e2e8f0"))
+        pal.setColor(QPalette.ColorRole.Highlight, QColor("#3b82f6"))
+        pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
+        if hasattr(QPalette.ColorRole, "Accent"):
+            pal.setColor(QPalette.ColorRole.Accent, QColor("#60a5fa"))
+        app.setPalette(pal)
+        app.setStyleSheet(APP_DARK_QSS)
+    else:
+        pal.setColor(QPalette.ColorRole.Highlight, QColor("#2563eb"))
+        pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
+        if hasattr(QPalette.ColorRole, "Accent"):
+            pal.setColor(QPalette.ColorRole.Accent, QColor("#2563eb"))
+        app.setPalette(pal)
+        app.setStyleSheet(APP_QSS)
+    return mode
