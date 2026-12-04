@@ -6,6 +6,7 @@ Sabre Red Web(`srw.sabre.com`)에서 실시간 `WPNCB` 왕복 최저가 기본�
 
 ## 핵심 특징
 
+- **v1.0.19** — 주간 예약 실행 시스템 시계 점프 방어 가드 추가 및 단건 일정 조회 결과 팝업 `전체 복사` 시각 피드백 추가: Windows 작업 스케줄러 트리거(`--run-schedule`) 진입 시 2초 안정화 대기·단조시계 급변 감지·예약 요일/시각 허용 범위(`-2분~+20분`) 검증·미복구 `Kernel-General Event ID 1` 시계 변경 감지로 외부 프로그램(예: 사내 소프트폰 +9시간 점프)의 조기 오발동을 차단(`skipped_clock_jump` 기록, 당일 `batch_*.json` 보존, CLI `--schedule-run <day> --guard-clock` 지원). 단건 조회 결과 팝업 `전체 복사` 클릭 시 버튼이 1.8초간 초록색 `✓ 복사됨`으로 전환되고 `클립보드에 복사되었습니다` 안내를 표시한 뒤 자동 복구.
 - **v1.0.18** — 단건 일정 조회 최저가 노선 예약 입력 추가: 결과 팝업의 `[최저가 조회 노선으로 예약 하기]` 버튼으로 최저가 조회된 출발·귀국 클래스와 조회 인원 그대로 출발·귀국 세그(+ 선택적 Sabre 명단 엔트리 `-성/이름 호칭§...`)까지 포그라운드 Sabre 화면에 직접 입력(`명단 입력`/`명단없음`, 다중 노선그룹 조회 시 예약할 그룹 선택 드롭다운, 예약 저장·발권 `E/ER/ET/RF` 차단 및 마지막 `I` 미전송으로 작업 상태 유지). CLI `--single-date` / `--pax` / `--reserve-lowest` / `--reserve-group` / `--names` 동등 지원 및 UI 에코·Long Sell `*I` 검증 보강.
 - **v1.0.17** — 팀 노선 공유방(Firebase) 추가: 부서/방 이름만으로 간편 입장, 방 생성 시 현재 로컬 노선 자동 업로드, 3-way 병합, 방장 PIN 보호, 변경 이력·시점 복원 및 CLI/GUI 동기화(`sabre_room.py` / `sabre_room_ui.py`). 전용 Firebase 프로젝트(`sabre-lookup-nt2026`, `asia-northeast3`) 내장, 라이브 스모크 23개 및 자동 테스트 63/63 통과.
 - **v1.0.16** — 주간 예약 실행 편성(`ScheduleWindow`) 상단 2줄(`수화물포함조회` 오른쪽)에 노선 그룹 실시간 검색 바(`group_search_edit`, 지우기 버튼 포함) 추가: 전체·미배정·요일별 보기에서 노선그룹·지역명·공항·항공사·편명 기준 즉시 필터링. 자동 테스트 58/58 통과.
@@ -110,6 +111,7 @@ python -X utf8 sabre_cli.py --schedule-set mon --schedule-enable --schedule-grou
 python -X utf8 sabre_cli.py --schedule-set thu --schedule-add-groups ICN-TAO
 python -X utf8 sabre_cli.py --schedule-set mon --schedule-groups ICN-TAO --schedule-move-to wed
 python -X utf8 sabre_cli.py --schedule-run mon --detach
+python -X utf8 sabre_cli.py --schedule-run mon --guard-clock   # 시계 점프 방어 가드 강제 적용 실행
 python -X utf8 sabre_cli.py --schedule-status mon
 python -X utf8 sabre_cli.py --schedule-clear
 ```

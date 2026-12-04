@@ -219,6 +219,21 @@ QPushButton#PrimaryBtn:disabled {
     border-color: #93c5fd;
     color: #ffffff;
 }
+QPushButton#PrimaryBtn[copied="true"] {
+    background-color: #16a34a;
+    border-color: #16a34a;
+    color: #ffffff;
+}
+QPushButton#PrimaryBtn[copied="true"]:hover {
+    background-color: #15803d;
+    border-color: #15803d;
+}
+QLabel#CopyFeedback {
+    color: #16a34a;
+    font-size: 12px;
+    font-weight: 600;
+    padding-right: 4px;
+}
 QPushButton#SuccessBtn {
     background-color: #16a34a;
     border-color: #16a34a;
@@ -1281,11 +1296,37 @@ class SingleDateResultDialog(QDialog):
         self.reserve_btn.clicked.connect(self._open_reserve_dialog)
         bar.addWidget(self.reserve_btn)
         bar.addStretch()
-        copy_all_btn = QPushButton("전체 복사")
-        copy_all_btn.setObjectName("PrimaryBtn")
-        copy_all_btn.clicked.connect(lambda: QApplication.clipboard().setText(self.text_box.toPlainText()))
-        bar.addWidget(copy_all_btn)
+        self.copy_feedback_lbl = QLabel("")
+        self.copy_feedback_lbl.setObjectName("CopyFeedback")
+        self.copy_feedback_lbl.setVisible(False)
+        bar.addWidget(self.copy_feedback_lbl)
+        self.copy_all_btn = QPushButton("전체 복사")
+        self.copy_all_btn.setObjectName("PrimaryBtn")
+        self.copy_all_btn.clicked.connect(self._copy_all)
+        bar.addWidget(self.copy_all_btn)
         lay.addLayout(bar)
+
+        self._copy_reset_timer = QTimer(self)
+        self._copy_reset_timer.setSingleShot(True)
+        self._copy_reset_timer.timeout.connect(self._reset_copy_feedback)
+
+    def _copy_all(self) -> None:
+        QApplication.clipboard().setText(self.text_box.toPlainText())
+        self.copy_feedback_lbl.setText("클립보드에 복사되었습니다")
+        self.copy_feedback_lbl.setVisible(True)
+        self.copy_all_btn.setText("✓ 복사됨")
+        self.copy_all_btn.setProperty("copied", True)
+        self.copy_all_btn.style().unpolish(self.copy_all_btn)
+        self.copy_all_btn.style().polish(self.copy_all_btn)
+        self._copy_reset_timer.start(1800)
+
+    def _reset_copy_feedback(self) -> None:
+        self.copy_all_btn.setText("전체 복사")
+        self.copy_all_btn.setProperty("copied", False)
+        self.copy_all_btn.style().unpolish(self.copy_all_btn)
+        self.copy_all_btn.style().polish(self.copy_all_btn)
+        self.copy_feedback_lbl.setText("")
+        self.copy_feedback_lbl.setVisible(False)
 
     def _open_reserve_dialog(self) -> None:
         if not self.lowest_plans or not self._on_reserve:

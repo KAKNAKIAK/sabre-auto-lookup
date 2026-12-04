@@ -710,7 +710,7 @@
         <ul class="points">
           <li><strong>모드 전환</strong> : 상단 <strong>단건 일정 조회</strong>에 체크하면 <strong>한국출발일 · 한국도착일 · 인원</strong> 입력란과 초록색 <strong>▶ 최저가 확인</strong> 버튼으로 바뀝니다.</li>
           <li><strong>야간 귀국 자동 보정</strong> : 다음 날 새벽 한국에 도착하는 야간편도 한국도착일 기준으로 자동으로 맞춰 조회합니다.</li>
-          <li><strong>견적 복사</strong> : 결과 팝업 하단의 <strong>전체 복사</strong>를 눌러 바로 붙여넣어 사용하세요.</li>
+          <li><strong>견적 복사</strong> : 결과 팝업 하단의 <strong>전체 복사</strong>를 누르면 클립보드에 복사되며, 버튼이 잠시 초록색 <strong>✓ 복사됨</strong>으로 바뀌고 <strong>클립보드에 복사되었습니다</strong> 안내가 표시되어 복사 완료를 바로 확인할 수 있습니다.</li>
           <li><strong>최저가 조회 노선으로 예약 하기</strong> : 결과 팝업에서 <strong>최저가 조회 노선으로 예약 하기</strong>를 누르면 예약 입력 창이 열립니다. 2개 이상 노선그룹을 함께 조회한 경우 상단 드롭다운에서 예약할 노선그룹의 최저가를 선택할 수 있습니다. Sabre 명단 엔트리(예: <code>-LEE/JAEYOUNG MR§-JEONG/CHANYAE MS</code>)를 넣고 <strong>명단 입력</strong>을 누르면 Sabre 창이 전면으로 올라와 최저가 조회 클래스·조회 인원 그대로 출발·귀국 세그와 명단까지 입력되며, <strong>명단없음</strong>을 누르면 출발·귀국 세그까지만 입력됩니다. <em>(예약 저장·발권은 하지 않고 <code>*A</code> 화면 상태로 남겨두므로 담당자가 직접 확인 후 저장합니다.)</em></li>
           <li><strong>결과 다시보기</strong> : 결과 팝업을 닫은 뒤에도 메인 화면 우측 하단 <strong>로그 보기</strong> 창 하단의 <strong>결과 다시보기</strong> 버튼을 누르면 최근 단건 일정 조회 결과를 다시 열어 복사하거나 예약 입력을 진행할 수 있습니다. (로그 <strong>비우기</strong> 후에도 유지)</li>
         </ul>
@@ -755,6 +755,7 @@
           <li><strong>좌측 탐색 및 노선 자동 배정</strong> : 좌측 상단에서 <strong>전체 (n)</strong> · <strong>미배정 (n)</strong> · <strong>요일 비우기</strong> · <strong>노선 자동 배정</strong>을 사용할 수 있습니다. <strong>노선 자동 배정</strong>을 누르면 체크된 배정 요일에 전체 노선 그룹이 작업량 기준으로 균등 분배되며, 각 요일 카드에서 <strong>다음 실행 시각</strong>과 <strong>최근 실행 상태</strong>를 확인할 수 있습니다.</li>
           <li><strong>우측 노선 카드 &amp; 세부 단일 노선 펼쳐보기</strong> : 우측 목록에서 <strong>요일 배정/추가...</strong>, <strong>요일 이동...</strong>, <strong>제외</strong>로 노선 그룹을 배치할 수 있고 여러 요일 중복 배정도 가능합니다. 그룹 카드 상단을 클릭(<code>▸ / ▾</code>)하면 메인 화면처럼 해당 그룹에 속한 <strong>세부 단일 노선(편명 +일수)</strong>이 펼쳐집니다.</li>
           <li><strong>자동 저장 · 결과·로그 보기</strong> : 모든 변경 내용은 별도 저장 버튼 없이 즉시 자동 저장되고 백그라운드에서 Windows 작업 스케줄러에 자동 반영됩니다. 하단 <strong>결과·로그 보기</strong>에서 요일별 실행 결과와 상세 로그를 확인할 수 있습니다.</li>
+          <li><strong>시계 점프 오발동 방어</strong> : 외부 프로그램이 Windows 시스템 시계를 순간적으로 앞당겨 예약 작업이 조기 호출되더라도, 실행 진입 시 짧은 안정화 대기·예약 요일/시각 일치 검증·최근 미복구 시스템 시계 변경 이벤트 확인을 거쳐 오발동으로 판단되면 <strong>시계 점프로 건너뜀</strong>으로 안전하게 중단합니다.</li>
         </ul>
 
         <div class="tip warn">

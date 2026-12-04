@@ -247,7 +247,7 @@ class ScheduleTest(unittest.TestCase):
                  patch.object(sched.t, "run_job", side_effect=fake_run_job):
                 code, res = sched.run_scheduled_day(
                     "mon", schedules_path=sp, routes_path=rp, config_path=cp, logs_dir=logs,
-                    today=date(2026, 12, 1),
+                    today=date(2026, 12, 1), guard_clock=False,
                 )
                 self.assertEqual(code, 0)
                 self.assertEqual(res["status"], "completed")
@@ -268,21 +268,21 @@ class ScheduleTest(unittest.TestCase):
                 # manual 만료
                 c_tue, r_tue = sched.run_scheduled_day(
                     "tue", schedules_path=sp, routes_path=rp, config_path=cp, logs_dir=logs,
-                    today=date(2026, 12, 1),
+                    today=date(2026, 12, 1), guard_clock=False,
                 )
                 self.assertEqual((c_tue, r_tue["status"]), (1, "expired"))
 
                 # 전체 그룹 삭제
                 c_wed, r_wed = sched.run_scheduled_day(
                     "wed", schedules_path=sp, routes_path=rp, config_path=cp, logs_dir=logs,
-                    today=date(2026, 12, 1),
+                    today=date(2026, 12, 1), guard_clock=False,
                 )
                 self.assertEqual((c_wed, r_wed["status"]), (1, "config_needed"))
 
                 # 일부 누락 그룹 -> partial_failed
                 c_thu, r_thu = sched.run_scheduled_day(
                     "thu", schedules_path=sp, routes_path=rp, config_path=cp, logs_dir=logs,
-                    today=date(2026, 12, 1),
+                    today=date(2026, 12, 1), guard_clock=False,
                 )
                 self.assertEqual((c_thu, r_thu["status"]), (1, "partial_failed"))
                 self.assertEqual(r_thu["missingGroups"], ["DELETED-GRP"])
@@ -323,7 +323,7 @@ class ScheduleTest(unittest.TestCase):
                 ready = proc.stdout.readline().strip()
                 self.assertEqual(ready, "LOCKED")
                 code_dup, res_dup = sched.run_scheduled_day(
-                    "mon", schedules_path=sp, routes_path=rp, config_path=cp, logs_dir=logs, today=date(2026, 12, 1),
+                    "mon", schedules_path=sp, routes_path=rp, config_path=cp, logs_dir=logs, today=date(2026, 12, 1), guard_clock=False,
                 )
                 self.assertEqual(code_dup, 1)
                 self.assertEqual(res_dup["status"], "skipped_duplicate")
@@ -340,7 +340,7 @@ class ScheduleTest(unittest.TestCase):
             with patch.object(sched.t, "login_with_otp_retry", return_value=(True, 1, "")), \
                  patch.object(sched.t, "run_job", side_effect=lambda r, d, s, e, td_d, *a, **kw: _write_dummy_xlsx(c.output_path(r, d, td_d, root=kw["cfg"]["outputRoot"]), s, e)):
                 code_ok, res_ok = sched.run_scheduled_day(
-                    "mon", schedules_path=sp, routes_path=rp, config_path=cp, logs_dir=logs, today=date(2026, 12, 1),
+                    "mon", schedules_path=sp, routes_path=rp, config_path=cp, logs_dir=logs, today=date(2026, 12, 1), guard_clock=False,
                 )
                 self.assertEqual((code_ok, res_ok["status"]), (0, "completed"))
 
@@ -348,7 +348,7 @@ class ScheduleTest(unittest.TestCase):
             legacy_lock = logs / "batch.lock"
             legacy_lock.write_text('{"pid": 999999}', encoding="utf-8")
             code_leg, res_leg = sched.run_scheduled_day(
-                "mon", schedules_path=sp, routes_path=rp, config_path=cp, logs_dir=logs, today=date(2026, 12, 1),
+                "mon", schedules_path=sp, routes_path=rp, config_path=cp, logs_dir=logs, today=date(2026, 12, 1), guard_clock=False,
             )
             self.assertEqual((code_leg, res_leg["status"]), (1, "lock_recovery_needed"))
             self.assertTrue(legacy_lock.exists())
@@ -364,7 +364,7 @@ class ScheduleTest(unittest.TestCase):
 
             # 1) 계정 미저장
             cp.write_text("{}", encoding="utf-8")
-            c1, r1 = sched.run_scheduled_day("mon", schedules_path=sp, routes_path=rp, config_path=cp, logs_dir=logs)
+            c1, r1 = sched.run_scheduled_day("mon", schedules_path=sp, routes_path=rp, config_path=cp, logs_dir=logs, guard_clock=False)
             self.assertEqual((c1, r1["status"]), (1, "auth_config_needed"))
 
             # 2) 인증 실패 시 기억 해제
@@ -372,7 +372,7 @@ class ScheduleTest(unittest.TestCase):
                 "agentId": "AGT01", "password": "BAD", "pcc": "4028", "remember": True, "outputRoot": str(root / "out"),
             }), encoding="utf-8")
             with patch.object(sched.t, "login_with_otp_retry", return_value=(False, 1, "아이디/비밀번호 오류로 로그인 중단")):
-                c2, r2 = sched.run_scheduled_day("mon", schedules_path=sp, routes_path=rp, config_path=cp, logs_dir=logs)
+                c2, r2 = sched.run_scheduled_day("mon", schedules_path=sp, routes_path=rp, config_path=cp, logs_dir=logs, guard_clock=False)
                 self.assertEqual((c2, r2["status"]), (1, "auth_failed"))
                 saved_cfg = json.loads(cp.read_text(encoding="utf-8"))
                 self.assertFalse(saved_cfg["remember"])
@@ -387,7 +387,7 @@ class ScheduleTest(unittest.TestCase):
             with patch.object(sched.t, "login_with_otp_retry", return_value=(True, 1, "")), \
                  patch.object(sched.t, "run_job", side_effect=lambda r, d, s, e, td_d, *a, **kw: _write_dummy_xlsx(c.output_path(r, d, td_d, root=kw["cfg"]["outputRoot"]), s, e)):
                 c3, r3 = sched.run_scheduled_day(
-                    "mon", schedules_path=sp, routes_path=rp, config_path=cp, logs_dir=logs, today=date(2026, 12, 1),
+                    "mon", schedules_path=sp, routes_path=rp, config_path=cp, logs_dir=logs, today=date(2026, 12, 1), guard_clock=False,
                 )
                 self.assertEqual((c3, r3["status"]), (1, "storage_failed"))
                 self.assertTrue(Path(r3["fallbackOutputDir"]).exists())
@@ -854,6 +854,108 @@ class ScheduleTest(unittest.TestCase):
                 be.clear_tasks()
                 after = be.query_tasks()
                 self.assertFalse(any(t.get("exists") for t in after.values()))
+
+    def test_clock_jump_guard_blocks_misfire_and_allows_legitimate_run(self):
+        from datetime import datetime
+
+        # 2026-12-06은 일요일(weekday=6)
+        sun_cfg = sched.validate_day_config("sun", {"enabled": True, "time": "08:05", "groups": ["ICN-DAD"]})
+
+        # 1) 안정화 대기 중 wall clock 급변(+9h) 감지 -> wall_drift 차단
+        walls = iter([1000.0, 1000.0 + 32402.0])
+        monos = iter([50.0, 52.0])
+        g1 = sched.check_clock_jump_guard(
+            "sun", sun_cfg, settle_sec=2.0,
+            sleep_fn=lambda _s: None, wall_fn=lambda: next(walls), mono_fn=lambda: next(monos),
+            now_fn=lambda: datetime(2026, 12, 6, 8, 5, 2),
+            event_query_fn=lambda _sec: [],
+        )
+        self.assertFalse(g1["ok"])
+        self.assertEqual(g1["kind"], "wall_drift")
+
+        # 2) +9h 점프 후 즉시 원복되어 실제 시각이 토요일 23:05인 경우 -> time_mismatch 차단
+        walls2 = iter([2000.0, 2002.0])
+        monos2 = iter([60.0, 62.0])
+        g2 = sched.check_clock_jump_guard(
+            "sun", sun_cfg, settle_sec=2.0,
+            sleep_fn=lambda _s: None, wall_fn=lambda: next(walls2), mono_fn=lambda: next(monos2),
+            now_fn=lambda: datetime(2026, 12, 5, 23, 5, 2),
+            event_query_fn=lambda _sec: [],
+        )
+        self.assertFalse(g2["ok"])
+        self.assertEqual(g2["kind"], "time_mismatch")
+
+        # 3) 시각은 맞지만 최근 2분 내 복구되지 않은 +9h 이벤트 로그 감지 -> event_log_jump 차단
+        walls3 = iter([3000.0, 3002.0])
+        monos3 = iter([70.0, 72.0])
+        g3 = sched.check_clock_jump_guard(
+            "sun", sun_cfg, settle_sec=2.0,
+            sleep_fn=lambda _s: None, wall_fn=lambda: next(walls3), mono_fn=lambda: next(monos3),
+            now_fn=lambda: datetime(2026, 12, 6, 8, 5, 2),
+            event_query_fn=lambda _sec: [{"deltaMs": 32400000, "processName": r"\Device\HarddiskVolume4\Naru\SoftPhone\NCCSoftPhone.exe"}],
+        )
+        self.assertFalse(g3["ok"])
+        self.assertEqual(g3["kind"], "event_log_jump")
+        self.assertIn("NCCSoftPhone.exe", g3["reason"])
+
+        # 4) +9h 후 -9h로 이미 원복된 이벤트 쌍이 있고 현재 시각이 정상 예약 시각 -> 통과
+        walls4 = iter([4000.0, 4002.0])
+        monos4 = iter([80.0, 82.0])
+        g4 = sched.check_clock_jump_guard(
+            "sun", sun_cfg, settle_sec=2.0,
+            sleep_fn=lambda _s: None, wall_fn=lambda: next(walls4), mono_fn=lambda: next(monos4),
+            now_fn=lambda: datetime(2026, 12, 6, 8, 5, 3),
+            event_query_fn=lambda _sec: [
+                {"deltaMs": -32400000, "processName": r"C:\Naru\NCCSoftPhone.exe"},
+                {"deltaMs": 32399999, "processName": r"C:\Naru\NCCSoftPhone.exe"},
+            ],
+        )
+        self.assertTrue(g4["ok"])
+
+        # 5) run_scheduled_day 통합: task_scheduler 트리거에서 가드 실패 시 skipped_clock_jump + batch JSON 보존 + 로그인 미호출
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sp, rp, cp, logs = root / "sabre-schedules.json", root / "sabre-routes.json", root / "sabre-config.json", root / "logs"
+            c.save_routes(rp, self._sample_routes())
+            cp.write_text(json.dumps({
+                "agentId": "AGT01", "password": "PW", "pcc": "4028", "remember": True, "outputRoot": str(root / "out"),
+            }), encoding="utf-8")
+            p = sched.default_schedules_payload()
+            p["days"]["sun"] = sun_cfg
+            sched.save_schedules(sp, p)
+            logs.mkdir(parents=True, exist_ok=True)
+            daily = logs / "batch_20261205.json"
+            daily.write_text('{"status":"completed","source":"real"}\n', encoding="utf-8")
+
+            fake_guard = {
+                "ok": False,
+                "kind": "time_mismatch",
+                "deltaMin": -540.0,
+                "now": datetime(2026, 12, 5, 23, 5, 2),
+                "reason": "현재 시각이 예약 시각과 -540.0분 어긋나 시계 점프 오발동으로 판단해 건너뜁니다.",
+            }
+            with patch.object(sched, "check_clock_jump_guard", return_value=fake_guard) as m_guard, \
+                 patch.object(sched.t, "login_with_otp_retry") as m_login:
+                code, res = sched.run_scheduled_day(
+                    "sun", trigger="task_scheduler", schedules_path=sp, routes_path=rp, config_path=cp, logs_dir=logs,
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(res["status"], "skipped_clock_jump")
+                self.assertEqual(res["statusLabel"], "시계 점프로 건너뜀")
+                self.assertTrue(res["skippedClockJump"])
+                m_guard.assert_called_once()
+                m_login.assert_not_called()
+                self.assertEqual(json.loads(daily.read_text(encoding="utf-8"))["source"], "real")
+
+            # 6) CLI --schedule-run --guard-clock 전달 확인
+            out = io.StringIO()
+            with patch.object(sched, "SCHEDULES_PATH", sp), patch.object(cli, "ROUTES_PATH", rp), \
+                 patch.object(cli, "CONFIG_PATH", cp), patch.object(cli, "LOGS_DIR", logs), \
+                 patch.object(sched, "run_scheduled_day", return_value=(1, {"ok": False, "status": "skipped_clock_jump"})) as m_run, \
+                 redirect_stdout(out):
+                rc = cli.main(["--schedule-run", "sun", "--guard-clock"])
+                self.assertEqual(rc, 1)
+                self.assertTrue(m_run.call_args.kwargs.get("guard_clock"))
 
 
 if __name__ == "__main__":

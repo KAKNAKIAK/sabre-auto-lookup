@@ -2850,6 +2850,17 @@ class CoreTest(unittest.TestCase):
         from PySide6.QtWidgets import QPushButton
         res_btn_texts = [b.text() for b in dlg_enabled.findChildren(QPushButton)]
         self.assertEqual(res_btn_texts, ["최저가 조회 노선으로 예약 하기", "전체 복사"])
+        # 전체 복사 클릭 시 클립보드 복사 + 버튼/안내 라벨 피드백 확인 및 복구 검증
+        dlg_enabled.copy_all_btn.click()
+        self.assertEqual(QApplication.clipboard().text(), "최저가 결과")
+        self.assertEqual(dlg_enabled.copy_all_btn.text(), "✓ 복사됨")
+        self.assertTrue(bool(dlg_enabled.copy_all_btn.property("copied")))
+        self.assertFalse(dlg_enabled.copy_feedback_lbl.isHidden())
+        self.assertEqual(dlg_enabled.copy_feedback_lbl.text(), "클립보드에 복사되었습니다")
+        dlg_enabled._reset_copy_feedback()
+        self.assertEqual(dlg_enabled.copy_all_btn.text(), "전체 복사")
+        self.assertFalse(bool(dlg_enabled.copy_all_btn.property("copied")))
+        self.assertTrue(dlg_enabled.copy_feedback_lbl.isHidden())
         dlg_enabled.close()
 
         # 명단 포함 입력 검증 및 버튼 구성 검증

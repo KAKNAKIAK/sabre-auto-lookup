@@ -27,6 +27,12 @@ LOGS_DIR = BASE_DIR / "logs"
 SCHEMA_VERSION = "sabre-schedules-v1"
 TASK_FOLDER = "\\SabreAutoLookup\\"
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+CLOCK_GUARD_SETTLE_SEC = 2.0
+CLOCK_GUARD_DRIFT_THRESHOLD_SEC = 30.0
+CLOCK_GUARD_EARLY_TOLERANCE_MIN = 2.0
+CLOCK_GUARD_LATE_TOLERANCE_MIN = 20.0
+CLOCK_GUARD_EVENT_LOOKBACK_SEC = 120
+CLOCK_GUARD_EVENT_DELTA_MS = 60_000
 FORBIDDEN_SECRET_KEYS = {
     "password", "passwd", "pwd", "token", "githubtoken",
     "cookie", "cookies", "secret", "apikey", "agentid",
@@ -54,6 +60,7 @@ STATUS_LABELS_KO: dict[str, str] = {
     "partial_failed": "일부 실패",
     "failed": "실패",
     "skipped_duplicate": "중복으로 건너뜀",
+    "skipped_clock_jump": "시계 점프로 건너뜀",
     "running": "실행 중",
     "paused": "일시정지",
     "crashed": "비정상 종료",
@@ -1006,6 +1013,136 @@ def _read_legacy_batch_lock(logs_dir: Path) -> tuple[str, int | None]:
     return "legacy_stale", -1
 
 
+def _query_recent_clock_jump_events(
+    lookback_sec: int = CLOCK_GUARD_EVENT_LOOKBACK_SEC,
+) -> list[dict[str, Any]]:
+    """Windows System 이벤트 로그(Kernel-General Event ID 1)에서 최근 시계 변경 이력을 조회한다."""
+    if os.name != "nt":
+        return []
+    sec = max(1, int(lookback_sec))
+    ps = (
+        "$sec=[int]$env:SABRE_CLOCK_LOOKBACK; "
+        "$since=(Get-Date).AddSeconds(-$sec); "
+        "$evts=@(Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-General'; Id=1; StartTime=$since} -MaxEvents 10 -ErrorAction SilentlyContinue); "
+        "$out=@(); "
+        "foreach($e in $evts){ "
+        "  try{ "
+        "    $xml=[xml]$e.ToXml(); "
+        "    $d=@{}; "
+        "    foreach($n in $xml.Event.EventData.Data){ $d[$n.Name]=[string]$n.'#text' }; "
+        "    $delta=0; [void][int64]::TryParse($d['TimeDeltaInMs'], [ref]$delta); "
+        "    $out+=@{ timeCreated=$e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'); deltaMs=$delta; processName=[string]$d['ProcessName'] }; "
+        "  }catch{} "
+        "}; "
+        "@{ok=$true; events=$out} | ConvertTo-Json -Depth 4 -Compress"
+    )
+    try:
+        res = _ps_run(ps, {"SABRE_CLOCK_LOOKBACK": str(sec)}, timeout=8.0)
+    except Exception:
+        return []
+    evts = res.get("events")
+    if isinstance(evts, dict):
+        return [evts]
+    if isinstance(evts, list):
+        return [e for e in evts if isinstance(e, dict)]
+    return []
+
+
+def check_clock_jump_guard(
+    day_id: str,
+    day_cfg: dict[str, Any],
+    *,
+    settle_sec: float = CLOCK_GUARD_SETTLE_SEC,
+    early_tolerance_min: float = CLOCK_GUARD_EARLY_TOLERANCE_MIN,
+    late_tolerance_min: float = CLOCK_GUARD_LATE_TOLERANCE_MIN,
+    drift_threshold_sec: float = CLOCK_GUARD_DRIFT_THRESHOLD_SEC,
+    event_lookback_sec: int = CLOCK_GUARD_EVENT_LOOKBACK_SEC,
+    event_delta_ms: int = CLOCK_GUARD_EVENT_DELTA_MS,
+    sleep_fn=time.sleep,
+    wall_fn=time.time,
+    mono_fn=time.monotonic,
+    now_fn=datetime.now,
+    event_query_fn=_query_recent_clock_jump_events,
+) -> dict[str, Any]:
+    """시스템 시계 급변(예: +9시간 점프)으로 인한 작업 스케줄러 조기 오발동을 감지한다."""
+    did = normalize_day_id(day_id)
+    w0 = float(wall_fn())
+    m0 = float(mono_fn())
+    if settle_sec > 0:
+        sleep_fn(settle_sec)
+    w1 = float(wall_fn())
+    m1 = float(mono_fn())
+    now_dt = now_fn()
+
+    # 1) 짧은 안정화 대기 중 wall clock과 monotonic clock 차이가 크면 시계 점프 중
+    drift_sec = (w1 - w0) - (m1 - m0)
+    if abs(drift_sec) >= drift_threshold_sec:
+        return {
+            "ok": False,
+            "kind": "wall_drift",
+            "driftSec": round(drift_sec, 1),
+            "now": now_dt,
+            "reason": f"실행 직후 시스템 시계 급변({drift_sec:+.1f}초)이 감지되어 예약 실행을 건너뜁니다.",
+        }
+
+    # 2) 안정화 직후 현재 요일·시각이 예약 시각 허용 범위(-early ~ +late분) 내인지 검증
+    expected_wday = DAY_BY_ID[did]["weekday_index"]
+    time_str = str(day_cfg.get("time") or "08:30").strip()
+    m_time = TIME_RE.fullmatch(time_str)
+    if m_time:
+        hh, mm = int(m_time.group(1)), int(m_time.group(2))
+        day_diff = (expected_wday - now_dt.weekday()) % 7
+        cand_future = datetime.combine(now_dt.date() + timedelta(days=day_diff), datetime.min.time()).replace(hour=hh, minute=mm)
+        cand_past = cand_future - timedelta(days=7)
+        expected_dt = min((cand_future, cand_past), key=lambda dt: abs((now_dt - dt).total_seconds()))
+        delta_min = (now_dt - expected_dt).total_seconds() / 60.0
+        if not (-early_tolerance_min <= delta_min <= late_tolerance_min):
+            cur_day_ko = DAY_BY_ID[DAY_IDS[now_dt.weekday()]]["full_ko"]
+            exp_day_ko = DAY_BY_ID[did]["full_ko"]
+            return {
+                "ok": False,
+                "kind": "time_mismatch",
+                "deltaMin": round(delta_min, 1),
+                "expectedTime": f"{exp_day_ko} {time_str}",
+                "actualTime": f"{now_dt:%Y-%m-%d %H:%M:%S} ({cur_day_ko})",
+                "now": now_dt,
+                "reason": (
+                    f"현재 시각({now_dt:%Y-%m-%d %H:%M:%S}, {cur_day_ko})이 "
+                    f"예약 시각({exp_day_ko} {time_str})과 {delta_min:+.1f}분 어긋나 "
+                    "시계 점프 오발동으로 판단해 건너뜁니다."
+                ),
+            }
+
+    # 3) 최근 2분 내 복구되지 않은 대폭 시계 변경 이벤트(Kernel-General Event ID 1) 검증
+    try:
+        events = event_query_fn(event_lookback_sec) or []
+    except Exception:
+        events = []
+    large_events = [ev for ev in events if abs(int(ev.get("deltaMs") or 0)) >= event_delta_ms]
+    if large_events:
+        net_delta_ms = sum(int(ev.get("deltaMs") or 0) for ev in large_events)
+        if abs(net_delta_ms) >= event_delta_ms:
+            procs = sorted({
+                Path(str(ev.get("processName") or "")).name
+                for ev in large_events
+                if str(ev.get("processName") or "").strip()
+            })
+            proc_txt = f", {', '.join(procs)}" if procs else ""
+            return {
+                "ok": False,
+                "kind": "event_log_jump",
+                "netDeltaMs": net_delta_ms,
+                "processes": procs,
+                "now": now_dt,
+                "reason": (
+                    f"최근 {event_lookback_sec}초 내 복구되지 않은 시스템 시계 변경"
+                    f"({net_delta_ms / 1000.0:+.1f}초{proc_txt})이 감지되어 예약 실행을 건너뜁니다."
+                ),
+            }
+
+    return {"ok": True, "kind": "ok", "now": now_dt}
+
+
 def run_scheduled_day(
     day_id: str,
     *,
@@ -1016,11 +1153,22 @@ def run_scheduled_day(
     logs_dir: Path = LOGS_DIR,
     today: date | None = None,
     stop_event: threading.Event | None = None,
+    guard_clock: bool | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """지정 요일의 예약 설정을 검증·실행하고 실행별 결과 JSON/로그와 종료 코드(0/1)를 반환한다."""
     did = normalize_day_id(day_id)
-    cur_today = today or date.today()
-    now_dt = datetime.now()
+    schedules = load_schedules(schedules_path)
+    day_cfg = schedules["days"][did]
+
+    effective_guard = (trigger == "task_scheduler") if guard_clock is None else bool(guard_clock)
+    guard_res: dict[str, Any] | None = None
+    if effective_guard:
+        guard_res = check_clock_jump_guard(did, day_cfg)
+        now_dt = guard_res.get("now") or datetime.now()
+    else:
+        now_dt = datetime.now()
+
+    cur_today = today or now_dt.date()
     run_id = f"{now_dt:%Y%m%d_%H%M%S}_{os.getpid()}"
     sdir = schedule_logs_dir(logs_dir)
     sdir.mkdir(parents=True, exist_ok=True)
@@ -1031,8 +1179,6 @@ def run_scheduled_day(
     stop = stop_event or threading.Event()
     t0 = time.monotonic()
     started_at = now_dt.strftime("%Y-%m-%d %H:%M:%S")
-    schedules = load_schedules(schedules_path)
-    day_cfg = schedules["days"][did]
 
     def write_log(msg: str, _prog=None) -> None:
         line = f"{datetime.now():%H:%M:%S} {msg}"
@@ -1101,6 +1247,16 @@ def run_scheduled_day(
     def finish_error(status: str, message: str, **kwargs) -> tuple[int, dict[str, Any]]:
         write_log(f"[{status}] {message}")
         return 1, build_and_save(status, False, error=message, **kwargs)
+
+    # 0. 시계 점프 오발동 방어 가드 (Windows 작업 스케줄러 트리거 기본 적용)
+    if guard_res is not None and not guard_res.get("ok", True):
+        guard_info = {k: v for k, v in guard_res.items() if k != "now"}
+        return finish_error(
+            "skipped_clock_jump",
+            str(guard_res.get("reason") or "시스템 시계 이상으로 예약 실행을 건너뜁니다."),
+            extra={"skippedClockJump": True, "clockGuard": guard_info},
+            update_batch_daily=False,
+        )
 
     # 1. 배정 노선 그룹 검증
     target_groups = [str(g).strip().upper() for g in (day_cfg.get("groups") or []) if str(g).strip()]

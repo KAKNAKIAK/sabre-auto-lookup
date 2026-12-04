@@ -242,6 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--schedule-sync", action="store_true", help="현재 실행 경로로 Windows 예약 작업 재등록")
     ap.add_argument("--schedule-clear", action="store_true", help="이 프로그램의 모든 요일 예약 작업 해제")
     ap.add_argument("--schedule-run", help="지정 요일(mon~sun 또는 월~일) 예약 즉시 실행")
+    ap.add_argument("--guard-clock", action="store_true", help="--schedule-run 시 시스템 시계 점프 방어 가드 강제 적용")
     ap.add_argument("--schedule-status", nargs="?", const="", default=None, help="요일별 예약 실행 결과 조회")
     ap.add_argument("--room-status", action="store_true", help="현재 팀 노선 공유방 연결 상태 및 저장된 방 목록 JSON 출력")
     ap.add_argument("--room-create", help="새 부서 노선 공유방 생성 (부서/방 이름)")
@@ -967,6 +968,8 @@ def _handle_schedule_run_cli(args: argparse.Namespace, routes_path: Path) -> int
         child_cmd = [sys.executable, "-X", "utf8", str(Path(__file__).resolve()), "--schedule-run", did]
         if args.routes:
             child_cmd += ["--routes", str(routes_path)]
+        if getattr(args, "guard_clock", False):
+            child_cmd += ["--guard-clock"]
         flags = (
             getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             | getattr(subprocess, "DETACHED_PROCESS", 0)
@@ -984,6 +987,7 @@ def _handle_schedule_run_cli(args: argparse.Namespace, routes_path: Path) -> int
         routes_path=routes_path,
         config_path=CONFIG_PATH,
         logs_dir=LOGS_DIR,
+        guard_clock=bool(getattr(args, "guard_clock", False)),
     )
     _emit(payload)
     return code
