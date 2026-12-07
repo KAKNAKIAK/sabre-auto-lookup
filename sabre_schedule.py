@@ -10,7 +10,7 @@ import threading
 import time
 import traceback
 from copy import deepcopy
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -1013,6 +1013,53 @@ def _read_legacy_batch_lock(logs_dir: Path) -> tuple[str, int | None]:
     return "legacy_stale", -1
 
 
+def _filter_recent_clock_jump_events(
+    events: list[dict[str, Any]],
+    *,
+    now_dt: datetime,
+    lookback_sec: int = CLOCK_GUARD_EVENT_LOOKBACK_SEC,
+) -> list[dict[str, Any]]:
+    """미래 시각 잔여 이벤트를 제외하고 실제 변경 구간이 최근 lookback_sec 이내인 이벤트만 남긴다."""
+    sec = max(1, int(lookback_sec))
+    now_utc = now_dt.astimezone(timezone.utc) if now_dt.tzinfo else now_dt.replace(tzinfo=datetime.now().astimezone().tzinfo).astimezone(timezone.utc)
+    since_utc = now_utc - timedelta(seconds=sec)
+
+    def _parse_iso_utc(raw: Any) -> datetime | None:
+        s = str(raw or "").strip()
+        if not s:
+            return None
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(s)
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=now_utc.tzinfo)
+        return dt.astimezone(timezone.utc)
+
+    filtered: list[dict[str, Any]] = []
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        old_utc = _parse_iso_utc(ev.get("oldTime"))
+        new_utc = _parse_iso_utc(ev.get("newTime"))
+        if old_utc is not None and new_utc is not None:
+            if not ((since_utc <= old_utc <= now_utc) or (since_utc <= new_utc <= now_utc)):
+                continue
+        else:
+            tc_raw = str(ev.get("timeCreated") or "").strip()
+            if tc_raw:
+                try:
+                    tc_dt = datetime.strptime(tc_raw, "%Y-%m-%d %H:%M:%S")
+                    if tc_dt > now_dt.replace(tzinfo=None):
+                        continue
+                except ValueError:
+                    pass
+        filtered.append(ev)
+    return filtered
+
+
 def _query_recent_clock_jump_events(
     lookback_sec: int = CLOCK_GUARD_EVENT_LOOKBACK_SEC,
 ) -> list[dict[str, Any]]:
@@ -1022,16 +1069,28 @@ def _query_recent_clock_jump_events(
     sec = max(1, int(lookback_sec))
     ps = (
         "$sec=[int]$env:SABRE_CLOCK_LOOKBACK; "
-        "$since=(Get-Date).AddSeconds(-$sec); "
-        "$evts=@(Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-General'; Id=1; StartTime=$since} -MaxEvents 10 -ErrorAction SilentlyContinue); "
+        "$now=Get-Date; "
+        "$since=$now.AddSeconds(-$sec); "
+        "$nowUtc=$now.ToUniversalTime(); "
+        "$sinceUtc=$since.ToUniversalTime(); "
+        "$inv=[System.Globalization.CultureInfo]::InvariantCulture; "
+        "$style=[System.Globalization.DateTimeStyles]::RoundtripKind; "
+        "$evts=@(Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-General'; Id=1; StartTime=$since} -MaxEvents 50 -ErrorAction SilentlyContinue); "
         "$out=@(); "
         "foreach($e in $evts){ "
         "  try{ "
         "    $xml=[xml]$e.ToXml(); "
         "    $d=@{}; "
         "    foreach($n in $xml.Event.EventData.Data){ $d[$n.Name]=[string]$n.'#text' }; "
+        "    $oldDt=[datetime]::MinValue; $newDt=[datetime]::MinValue; "
+        "    $hasOld=[datetime]::TryParse([string]$d['OldTime'], $inv, $style, [ref]$oldDt); "
+        "    $hasNew=[datetime]::TryParse([string]$d['NewTime'], $inv, $style, [ref]$newDt); "
+        "    if($hasOld -and $hasNew){ "
+        "      $oldUtc=$oldDt.ToUniversalTime(); $newUtc=$newDt.ToUniversalTime(); "
+        "      if(-not (($oldUtc -ge $sinceUtc -and $oldUtc -le $nowUtc) -or ($newUtc -ge $sinceUtc -and $newUtc -le $nowUtc))){ continue } "
+        "    } elseif($e.TimeCreated -gt $now){ continue }; "
         "    $delta=0; [void][int64]::TryParse($d['TimeDeltaInMs'], [ref]$delta); "
-        "    $out+=@{ timeCreated=$e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'); deltaMs=$delta; processName=[string]$d['ProcessName'] }; "
+        "    $out+=@{ timeCreated=$e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss'); deltaMs=$delta; processName=[string]$d['ProcessName']; oldTime=[string]$d['OldTime']; newTime=[string]$d['NewTime'] }; "
         "  }catch{} "
         "}; "
         "@{ok=$true; events=$out} | ConvertTo-Json -Depth 4 -Compress"
@@ -1118,6 +1177,9 @@ def check_clock_jump_guard(
         events = event_query_fn(event_lookback_sec) or []
     except Exception:
         events = []
+    events = _filter_recent_clock_jump_events(
+        events, now_dt=now_dt, lookback_sec=event_lookback_sec
+    )
     large_events = [ev for ev in events if abs(int(ev.get("deltaMs") or 0)) >= event_delta_ms]
     if large_events:
         net_delta_ms = sum(int(ev.get("deltaMs") or 0) for ev in large_events)

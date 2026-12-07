@@ -912,6 +912,53 @@ class ScheduleTest(unittest.TestCase):
         )
         self.assertTrue(g4["ok"])
 
+        # 4-1) 과거(약 2시간 전) +9h 점프의 미래 타임스탬프 잔여 이벤트는 현재 구간 밖이므로 무시 -> 통과
+        walls4b = iter([4100.0, 4102.0])
+        monos4b = iter([85.0, 87.0])
+        g4b = sched.check_clock_jump_guard(
+            "mon", sched.validate_day_config("mon", {"enabled": True, "time": "19:50", "groups": ["ICN-DAD"]}),
+            settle_sec=2.0,
+            sleep_fn=lambda _s: None, wall_fn=lambda: next(walls4b), mono_fn=lambda: next(monos4b),
+            now_fn=lambda: datetime(2026, 12, 7, 19, 50, 4),
+            event_query_fn=lambda _sec: [
+                {
+                    "timeCreated": "2026-12-08 03:02:32",
+                    "deltaMs": 32399999,
+                    "processName": r"\Device\HarddiskVolume4\Naru\SoftPhone\NCCSoftPhone.exe",
+                    "oldTime": "2026-12-07T09:02:32.6990071Z",
+                    "newTime": "2026-12-07T18:02:32.6990000Z",
+                }
+            ],
+        )
+        self.assertTrue(g4b["ok"])
+
+        # 4-2) 최근 2분 이내 실제 +9h/-9h 왕복 원복 시 미래 TimeCreated의 +9h와 현재 -9h가 모두 포함되어 상쇄 -> 통과
+        walls4c = iter([4200.0, 4202.0])
+        monos4c = iter([90.0, 92.0])
+        g4c = sched.check_clock_jump_guard(
+            "mon", sched.validate_day_config("mon", {"enabled": True, "time": "19:50", "groups": ["ICN-DAD"]}),
+            settle_sec=2.0,
+            sleep_fn=lambda _s: None, wall_fn=lambda: next(walls4c), mono_fn=lambda: next(monos4c),
+            now_fn=lambda: datetime(2026, 12, 7, 19, 50, 4),
+            event_query_fn=lambda _sec: [
+                {
+                    "timeCreated": "2026-12-08 04:49:50",
+                    "deltaMs": 32399999,
+                    "processName": r"\Device\HarddiskVolume4\Naru\SoftPhone\NCCSoftPhone.exe",
+                    "oldTime": "2026-12-07T10:49:50.0000000Z",
+                    "newTime": "2026-12-07T19:49:50.0000000Z",
+                },
+                {
+                    "timeCreated": "2026-12-07 19:49:51",
+                    "deltaMs": -32399000,
+                    "processName": r"\Device\HarddiskVolume4\Naru\SoftPhone\NCCSoftPhone.exe",
+                    "oldTime": "2026-12-07T19:49:50.0000000Z",
+                    "newTime": "2026-12-07T10:49:51.0000000Z",
+                },
+            ],
+        )
+        self.assertTrue(g4c["ok"])
+
         # 5) run_scheduled_day 통합: task_scheduler 트리거에서 가드 실패 시 skipped_clock_jump + batch JSON 보존 + 로그인 미호출
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
