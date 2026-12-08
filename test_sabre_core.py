@@ -268,6 +268,27 @@ class CoreTest(unittest.TestCase):
             " 2 KE 902Y 04DEC 5 ZZZICN SS2  1500  1800  /DCKE /E\n"
         )
         self.assertEqual(c.parse_wpncb(unmapped_api, "KE", "ICN", "ZZZ", 901, 902, "01DEC", "04DEC", pax=2, fare_only=True), 310000)
+        # 고베(UKB)는 Sabre WPNC 운임계산식에 도시코드 OSA로 출력되며 세그 줄이 생략된다
+        ukb_wpnc = (
+            "PSGR TYPE  ADT - 01\n"
+            "     CXR RES DATE  FARE BASIS      NVB   NVA    BG\n"
+            " SEL\n"
+            " OSA KE  U   02JAN UHEVZREN        02JAN 02JAN 01P\n"
+            " SEL KE  U   04JAN UHEVZREN        04JAN 04JAN 01P\n"
+            "FARE  KRW    323000  \n"
+            "TAX   KRW     24000BP KRW     18800SW KRW    168300XT\n"
+            "TOTAL KRW    534100\n"
+            "ADT-04  UHEVZREN\n"
+            " SEL KE OSA119.67KE SEL119.67NUC239.34END ROE1349.42648\n"
+        )
+        self.assertEqual(c.parse_wpncb(ukb_wpnc, "KE", "ICN", "UKB", 2171, 2174, "02JAN", "04JAN", pax=4, fare_only=False), 534100)
+        # CITY에 전혀 없는 신규 멀티공항(예: ZZZ -> 도시코드 QQQ)도 세그 없는 WPNC에서 출·귀국일·항공사·인원·왕복 계산식이 일치하면 통과
+        unmapped_wpnc = ukb_wpnc.replace("OSA", "QQQ")
+        self.assertEqual(c.parse_wpncb(unmapped_wpnc, "KE", "ICN", "ZZZ", 901, 902, "02JAN", "04JAN", pax=4, fare_only=False), 534100)
+        # 반면 날짜·항공사·인원 중 하나라도 어긋나면 미등록 공항 WPNC 응답은 거부(오탐 차단)
+        self.assertEqual(c.parse_wpncb(unmapped_wpnc, "KE", "ICN", "ZZZ", 901, 902, "03JAN", "05JAN", pax=4, fare_only=False), c.ERR)
+        self.assertEqual(c.parse_wpncb(unmapped_wpnc, "OZ", "ICN", "ZZZ", 901, 902, "02JAN", "04JAN", pax=4, fare_only=False), c.ERR)
+        self.assertEqual(c.parse_wpncb(unmapped_wpnc, "KE", "ICN", "ZZZ", 901, 902, "02JAN", "04JAN", pax=2, fare_only=False), c.ERR)
 
     def test_pax_class_and_total_fare_query_once(self):
         self.assertEqual(c.open_class({"J": 9, "Y": 2, "B": 5}, pax=4), "B")

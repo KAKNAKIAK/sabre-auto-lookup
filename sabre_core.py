@@ -25,7 +25,7 @@ WPNCB_SOLD = ("UC SEG STATUS NOT ALLOWED", "NCB RESTRICTED ON WAILISTED", "NCB R
 CITY = {
     "ICN": "SEL", "GMP": "SEL",
     "CXR": "NHA", "DMK": "BKK", "TSA": "TPE", "TFU": "CTU",
-    "NRT": "TYO", "HND": "TYO", "KIX": "OSA", "ITM": "OSA", "CTS": "SPK",
+    "NRT": "TYO", "HND": "TYO", "KIX": "OSA", "ITM": "OSA", "UKB": "OSA", "CTS": "SPK",
     "PVG": "SHA", "PEK": "BJS", "PKX": "BJS",
     "LHR": "LON", "LGW": "LON", "CDG": "PAR", "ORY": "PAR", "FCO": "ROM", "MXP": "MIL", "JFK": "NYC", "EWR": "NYC",
 }
@@ -352,9 +352,26 @@ def parse_wpncb(text: str, airline: str, origin: str, dest: str, out_no: int = 0
         seg1 = re.search(rf"\b1 {airline}\s*0*{out_no} ?[A-Z]? {out_d}\b[^\n]*\b{origin}{dest}\b[^\n]*\b(SS|HK|GK){pax}\b", up)
         seg2 = re.search(rf"\b2 {airline}\s*0*{ret_no} ?[A-Z]? {ret_d}\b[^\n]*\b{dest}{origin}\b[^\n]*\b(SS|HK|GK){pax}\b", up)
         segs_ok = bool(seg1 and seg2)
-    # 세그 2줄(출·귀국 편명·날짜·공항·인원)이 모두 확인되면 운임계산식 도시코드(CITY)가 미등록 공항이어도 통과한다.
-    route_ok = segs_ok if (has_seg_lines and out_no and ret_no) else (out_leg and ret_leg)
-    if fare and route_ok:
+    adt_m = re.search(r"(?:^|\n)\s*ADT-(\d+)\b", up)
+    pax_ok = True if not adt_m else (int(adt_m.group(1)) == pax)
+    wpnc_tbl_ok = False
+    if not has_seg_lines and out_d and ret_d and airline:
+        al = re.escape(airline)
+        m_tbl = re.search(
+            rf"(?:^|\n)\s*([A-Z]{{3}})\s*\n"
+            rf"\s*([A-Z]{{3}})\s+{al}\s+[A-Z]\s+{re.escape(out_d)}\b[^\n]*\n"
+            rf"\s*\1\s+{al}\s+[A-Z]\s+{re.escape(ret_d)}\b",
+            up,
+        )
+        if m_tbl:
+            c_org, c_dst = m_tbl.group(1), m_tbl.group(2)
+            org_match = (c_org == CITY[origin]) if origin in CITY else True
+            dst_match = (c_dst == CITY[dest]) if dest in CITY else True
+            calc_match = f"{c_org} {airline} {c_dst}" in up and f"{airline} {c_org}" in up
+            wpnc_tbl_ok = c_org != c_dst and org_match and dst_match and calc_match
+    # 세그 2줄이 있으면 편명·날짜·공항·인원으로 검증하고, 세그 없는 WPNC 응답은 CITY 매핑 또는 출·귀국일+왕복 운임표 구조로 검증한다.
+    route_ok = segs_ok if (has_seg_lines and out_no and ret_no) else ((out_leg and ret_leg) or wpnc_tbl_ok)
+    if fare and route_ok and (has_seg_lines or pax_ok):
         return int(fare.group(1).replace(",", ""))
     if any(p in up for p in WPNCB_SOLD):
         return SOLD
