@@ -2584,6 +2584,161 @@ class CoreTest(unittest.TestCase):
         finally:
             t.find_target, t.Page, t.Terminal.connect, t.time.sleep = orig_find, orig_page, orig_conn, orig_sleep
 
+    def test_launch_and_login_force_relogin_resets_login_tab_and_avoids_okta_false_auth_fail(self):
+        import threading
+        import sabre_terminal as t
+
+        # 1) force_relogin=True & existing accounts.havail.sabre.com tab only -> _navigate_to_login 호출 확인
+        nav_calls = []
+        logs = []
+        push_state = {"calls": 0}
+
+        class FakePushThenFailPage:
+            def __init__(self, _target):
+                pass
+
+            def eval(self, expr):
+                if "document.body?document.body.innerText" in expr:
+                    push_state["calls"] += 1
+                    return "Authentication failed" if push_state["calls"] >= 2 else ""
+                if 'input[name="userId"]' in expr or 'input[name="group"]' in expr:
+                    return False
+                if expr == t.PUSH_JS:
+                    return True
+                return ""
+
+            def send(self, *_a, **_kw):
+                return {}
+
+            def close(self):
+                pass
+
+        orig_find, orig_page, orig_nav, orig_sleep = (
+            t.find_target, t.Page, t._navigate_to_login, t.time.sleep
+        )
+        t.find_target = lambda host: {"url": t.LOGIN_URL} if host == "accounts.havail.sabre.com" else None
+        t.Page = FakePushThenFailPage
+        t._navigate_to_login = lambda target: nav_calls.append(target["url"])
+        t.time.sleep = lambda *_a: None
+        try:
+            ok = t.launch_and_login(
+                {"agentId": "u1", "password": "pw", "pcc": "R4D8"},
+                lambda m, _p=None: logs.append(m),
+                threading.Event(),
+                force_relogin=True,
+                push_resend_interval=90.0,
+                max_push_resends=0,
+            )
+            self.assertFalse(ok)
+            self.assertEqual(nav_calls, [t.LOGIN_URL])
+            # Send Push 이후 Authentication failed는 아이디/비밀번호 오류로 오탐하지 않아야 함
+            self.assertFalse(any("아이디/비밀번호 오류" in m for m in logs))
+            self.assertTrue(any("Okta 인증이 실패했거나 만료" in m for m in logs))
+        finally:
+            t.find_target, t.Page, t._navigate_to_login, t.time.sleep = (
+                orig_find, orig_page, orig_nav, orig_sleep
+            )
+
+        # 2) 실제 ID/PW 제출 직후(Send Push 이전) Authentication failed는 기존처럼 즉시 오류 중단
+        logs2 = []
+        cred_state = {"submitted": False}
+
+        class FakeBadCredPage:
+            def __init__(self, _target):
+                pass
+
+            def eval(self, expr):
+                if "document.body?document.body.innerText" in expr:
+                    return "Authentication failed" if cred_state["submitted"] else ""
+                if "!!document.querySelector('input[name=\"userId\"]')" in expr:
+                    return True
+                if "['userId','password','group']" in expr:
+                    cred_state["submitted"] = True
+                    return None
+                return ""
+
+            def send(self, *_a, **_kw):
+                return {}
+
+            def close(self):
+                pass
+
+        t.find_target = lambda host: {"url": t.LOGIN_URL} if host == "accounts.havail.sabre.com" else None
+        t.Page = FakeBadCredPage
+        t.time.sleep = lambda *_a: None
+        try:
+            ok2 = t.launch_and_login(
+                {"agentId": "u1", "password": "wrong", "pcc": "R4D8"},
+                lambda m, _p=None: logs2.append(m),
+                threading.Event(),
+                force_relogin=False,
+                push_resend_interval=90.0,
+                max_push_resends=0,
+            )
+            self.assertFalse(ok2)
+            self.assertTrue(any("아이디/비밀번호 오류" in m for m in logs2))
+        finally:
+            t.find_target, t.Page, t.time.sleep = orig_find, orig_page, orig_sleep
+
+        # 3) 제출 전 화면에 이전 만료 "Authentication failed"가 남아 있는 경우 -> 1회 LOGIN_URL 재진입 후 정상 진행
+        logs3, force_navs = [], []
+        stale_state = {"step": 0}
+
+        class FakeStaleAuthPage:
+            def __init__(self, _target):
+                pass
+
+            def eval(self, expr):
+                if "document.body?document.body.innerText" in expr:
+                    return "Authentication failed" if stale_state["step"] == 0 else ""
+                if "!!document.querySelector('input[name=\"userId\"]')" in expr:
+                    return True
+                if "['userId','password','group']" in expr:
+                    stale_state["step"] = 2
+                    return None
+                if expr == t.PUSH_JS:
+                    return True
+                return ""
+
+            def send(self, *_a, **_kw):
+                return {}
+
+            def close(self):
+                pass
+
+        def fake_force_nav(_page, url=t.LOGIN_URL):
+            force_navs.append(url)
+            stale_state["step"] = 1
+
+        orig_force = t._force_navigate_page
+        t.find_target = lambda host: {"url": t.LOGIN_URL} if host == "accounts.havail.sabre.com" else None
+        t.Page = FakeStaleAuthPage
+        t._force_navigate_page = fake_force_nav
+        t.time.sleep = lambda *_a: None
+        stop3 = threading.Event()
+
+        def stop_after_push(m, _p=None):
+            logs3.append(m)
+            if "Okta 푸시를 보냈습니다" in m:
+                stop3.set()
+
+        try:
+            t.launch_and_login(
+                {"agentId": "u1", "password": "pw", "pcc": "R4D8"},
+                stop_after_push,
+                stop3,
+                force_relogin=False,
+                push_resend_interval=90.0,
+                max_push_resends=0,
+            )
+            self.assertEqual(force_navs, [t.LOGIN_URL])
+            self.assertFalse(any("아이디/비밀번호 오류" in m for m in logs3))
+            self.assertTrue(any("로그인 정보를 입력했습니다." in m for m in logs3))
+        finally:
+            t.find_target, t.Page, t._force_navigate_page, t.time.sleep = (
+                orig_find, orig_page, orig_force, orig_sleep
+            )
+
     def test_lowest_booking_plan_and_name_entry_validation(self):
         self.assertEqual(
             c.normalize_name_entries("-LEE/JAEYOUNG MR§-JEONG/CHANYAE MS"),

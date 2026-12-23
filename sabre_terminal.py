@@ -1282,6 +1282,7 @@ def launch_and_login(cfg: dict, log, stop: threading.Event, force_relogin: bool 
     """디버그 크롬을 띄워 Sabre에 로그인하고 Okta 푸시 승인을 기다린다(실패/만료 시 5분 간격 최대 5회 자동 재전송)."""
     try:
         existing_srw = find_target("srw.sabre.com")
+        existing_login = find_target("accounts.havail.sabre.com")
         if existing_srw and not force_relogin:
             try:
                 term = Terminal.connect(prefer_api=True)
@@ -1309,7 +1310,11 @@ def launch_and_login(cfg: dict, log, stop: threading.Event, force_relogin: bool 
         elif existing_srw and force_relogin:
             _navigate_to_login(existing_srw)
             time.sleep(2.0)
-        elif not find_target("accounts.havail.sabre.com"):
+        elif existing_login and force_relogin:
+            # 2단계 재시도/강제 재로그인 시 만료된 기존 Okta 로그인 탭을 재사용하지 않도록 새 로그인 페이지로 이동한다.
+            _navigate_to_login(existing_login)
+            time.sleep(2.0)
+        elif not existing_login:
             urllib.request.urlopen(
                 urllib.request.Request(f"http://127.0.0.1:{PORT}/json/new?{LOGIN_URL}", method="PUT"),
                 timeout=3,
@@ -1339,6 +1344,8 @@ def launch_and_login(cfg: dict, log, stop: threading.Event, force_relogin: bool 
             stderr=subprocess.DEVNULL,
         )
     filled = ever_connected = False
+    push_sent_once = False
+    stale_auth_retried = False
     push_resends = 0
     last_push_at: float | None = None
     srw_wait_logged = False
@@ -1398,6 +1405,15 @@ def launch_and_login(cfg: dict, log, stop: threading.Event, force_relogin: bool 
                 continue
             body = page.eval("document.body?document.body.innerText:''") or ""
             if "Authentication failed" in body:
+                if push_sent_once:
+                    # ID/PW 제출을 통과해 Okta 푸시 단계에 진입한 뒤의 실패는 만료된 인증 세션이므로 저장 비밀번호를 지우지 않는다.
+                    log("Okta 인증이 실패했거나 만료되었습니다(Authentication failed). 저장된 로그인 정보는 유지합니다.")
+                    return False
+                if not filled and not stale_auth_retried:
+                    stale_auth_retried = True
+                    log("이전 인증 실패/만료 화면 감지 -> 로그인 페이지로 새로 이동합니다.")
+                    _force_navigate_page(page, LOGIN_URL)
+                    continue
                 log("아이디/비밀번호 오류. 계정 잠금을 막기 위해 다시 시도하지 않습니다.")
                 return False
             if not filled and page.eval("!!document.querySelector('input[name=\"userId\"]')"):
@@ -1428,6 +1444,7 @@ def launch_and_login(cfg: dict, log, stop: threading.Event, force_relogin: bool 
                     log("설정 파일에 PCC 정보가 없어 브라우저에서 직접 입력해 주세요.")
             elif last_push_at is None and page.eval(PUSH_JS):
                 last_push_at = time.monotonic()
+                push_sent_once = True
                 log("Okta 푸시를 보냈습니다. 휴대폰에서 승인하세요.")
             elif last_push_at is not None and (time.monotonic() - last_push_at) >= push_resend_interval:
                 if push_resends >= max_push_resends:
@@ -1436,6 +1453,7 @@ def launch_and_login(cfg: dict, log, stop: threading.Event, force_relogin: bool 
                 push_resends += 1
                 if page.eval(PUSH_JS):
                     last_push_at = time.monotonic()
+                    push_sent_once = True
                     log(f"Okta 푸시 미승인/만료로 자동 재전송 ({push_resends}/{max_push_resends}). 휴대폰에서 승인하세요.")
                 else:
                     # Okta 화면 자체가 만료되어 버튼이 사라진 경우 로그인 URL로 재진입해 1회 재제출 후 푸시 재전송
@@ -1443,6 +1461,7 @@ def launch_and_login(cfg: dict, log, stop: threading.Event, force_relogin: bool 
                     page.send("Page.navigate", {"url": LOGIN_URL})
                     filled = False
                     last_push_at = None
+                    push_sent_once = False
         except Exception as exc:
             log(f"로그인 진행 중 재확인: {exc}")
         finally:
