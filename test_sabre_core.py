@@ -3100,8 +3100,10 @@ class CoreTest(unittest.TestCase):
         self.assertTrue(dlg_enabled.copy_feedback_lbl.isHidden())
         dlg_enabled.close()
 
-        # 명단 포함 입력 검증 및 버튼 구성 검증
+        # 명단 포함 입력 검증 및 버튼 구성 검증 (단일 노선그룹: 드롭다운 없음, 요약 라벨 유지)
         rdlg1 = ReserveLowestDialog(None, plan)
+        self.assertIsNone(rdlg1.group_combo)
+        self.assertIsNotNone(rdlg1.summary_lbl)
         rdlg_btn_texts = [b.text() for b in rdlg1.findChildren(QPushButton)]
         self.assertEqual(rdlg_btn_texts, ["명단 입력", "명단없음"])
         rdlg1.name_edit.setPlainText("-LEE/JAEYOUNG MR§-JEONG/CHANYAE MS")
@@ -3118,7 +3120,7 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(rdlg2.name_entry, "")
         rdlg2.close()
 
-        # 다중 노선그룹 선택 드롭다운 검증
+        # 다중 노선그룹 선택 드롭다운 검증 (중복 볼드 요약 라벨 제거 및 팝업 폭 확장)
         plan2 = {
             **plan,
             "routeGroup": "ICN-CKG", "flightPair": "CA440/439", "airline": "CA",
@@ -3127,6 +3129,8 @@ class CoreTest(unittest.TestCase):
         }
         rdlg_multi = ReserveLowestDialog(None, [plan, plan2])
         self.assertIsNotNone(rdlg_multi.group_combo)
+        self.assertIsNone(rdlg_multi.summary_lbl)
+        self.assertGreaterEqual(rdlg_multi.width(), 660)
         self.assertEqual(rdlg_multi.group_combo.count(), 2)
         self.assertEqual(rdlg_multi.selected_plan["routeGroup"], "ICN-TAO")
         rdlg_multi.group_combo.setCurrentIndex(1)

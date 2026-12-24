@@ -1184,8 +1184,9 @@ class ReserveLowestDialog(QDialog):
         self.plan: dict = self.selected_plan
         self.name_entry = ""
         self.group_combo: QComboBox | None = None
+        self.summary_lbl: QLabel | None = None
 
-        self.resize(600, 320 if len(self.plans) >= 2 else 270)
+        self.resize(660, 290 if len(self.plans) >= 2 else 270)
         bind_alt_enter(self)
 
         lay = QVBoxLayout(self)
@@ -1201,11 +1202,11 @@ class ReserveLowestDialog(QDialog):
                 self.group_combo.addItem(_format_booking_plan_summary(p))
             self.group_combo.currentIndexChanged.connect(self._on_group_changed)
             lay.addWidget(self.group_combo)
-
-        self.summary_lbl = QLabel(_format_booking_plan_summary(self.selected_plan))
-        self.summary_lbl.setWordWrap(True)
-        self.summary_lbl.setStyleSheet("font-weight: 600;")
-        lay.addWidget(self.summary_lbl)
+        else:
+            self.summary_lbl = QLabel(_format_booking_plan_summary(self.selected_plan))
+            self.summary_lbl.setWordWrap(True)
+            self.summary_lbl.setStyleSheet("font-weight: 600;")
+            lay.addWidget(self.summary_lbl)
 
         guide_lbl = QLabel("명단 엔트리를 넣어주시면 출도착 세그 및 네임까지 넣어드려요")
         guide_lbl.setObjectName("FieldLabel")
@@ -1234,7 +1235,8 @@ class ReserveLowestDialog(QDialog):
         if 0 <= idx < len(self.plans):
             self.selected_plan = self.plans[idx]
             self.plan = self.selected_plan
-            self.summary_lbl.setText(_format_booking_plan_summary(self.selected_plan))
+            if self.summary_lbl is not None:
+                self.summary_lbl.setText(_format_booking_plan_summary(self.selected_plan))
 
     def _accept_without_names(self) -> None:
         self.name_entry = ""
