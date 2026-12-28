@@ -118,6 +118,7 @@ def default_schedules_payload(registered_target: dict[str, Any] | None = None) -
         "masterEnabled": True,
         "autoAssignDays": list(DEFAULT_AUTO_ASSIGN_DAYS),
         "autoSyncRoutes": True,
+        "singleOnlyGroups": [],
         "days": {d: default_day_config() for d in DAY_IDS},
     }
 
@@ -230,6 +231,38 @@ def _resolve_master_enabled(src: dict[str, Any], days_cfg: dict[str, dict[str, A
     return True
 
 
+def single_only_groups(payload: dict) -> set[str]:
+    groups = payload.get("singleOnlyGroups") or []
+    return {g.strip().upper() for g in groups if isinstance(g, str) and g.strip()}
+
+
+def _remove_single_only_assignments(days: dict, blocked: set[str]) -> None:
+    for day in days.values():
+        day["groups"] = [g for g in day["groups"] if g not in blocked]
+        if not day["groups"]:
+            day["enabled"] = False
+
+
+def scheduled_groups(routes: list[dict], schedules: dict) -> dict:
+    excluded = single_only_groups(schedules)
+    return {g: rows for g, rows in c.group_routes(routes).items() if g not in excluded}
+
+
+def update_schedule_targets(routes: list[dict], schedules: dict, *, include=(), exclude=()) -> dict:
+    """예약 대상 복귀 시 미배정으로 두고, 단일 전용 전환 시 모든 요일에서 해제한다."""
+    available = set(c.group_routes(routes))
+    included = {g.strip().upper() for g in include}
+    excluded = {g.strip().upper() for g in exclude}
+    unknown = (included | excluded) - available
+    if unknown or included & excluded:
+        raise ValueError("사용 불가 또는 중복 지정된 그룹: " + ", ".join(sorted(unknown | (included & excluded))))
+    updated = deepcopy(schedules)
+    blocked = (single_only_groups(updated) | excluded) - included
+    updated["singleOnlyGroups"] = sorted(blocked)
+    _remove_single_only_assignments(updated["days"], blocked)
+    return updated
+
+
 def validate_schedules_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
     src = payload if isinstance(payload, dict) else {}
     _assert_no_secret_keys(src)
@@ -237,6 +270,11 @@ def validate_schedules_payload(payload: dict[str, Any] | None) -> dict[str, Any]
     days_out: dict[str, dict[str, Any]] = {}
     for did in DAY_IDS:
         days_out[did] = validate_day_config(did, days_src.get(did) if isinstance(days_src, dict) else None)
+    blocked = single_only_groups(src)
+    for day in days_out.values():
+        conflict = blocked.intersection(day["groups"])
+        if conflict:
+            raise ValueError("단일 전용 그룹은 예약 배정할 수 없습니다: " + ", ".join(sorted(conflict)))
     reg = src.get("registeredTarget") if isinstance(src.get("registeredTarget"), dict) else {}
     master_enabled = _resolve_master_enabled(src, days_out)
     if not master_enabled:
@@ -250,6 +288,7 @@ def validate_schedules_payload(payload: dict[str, Any] | None) -> dict[str, Any]
         "masterEnabled": master_enabled,
         "autoAssignDays": auto_days,
         "autoSyncRoutes": auto_sync,
+        "singleOnlyGroups": sorted(blocked),
         "days": days_out,
     }
 
@@ -276,6 +315,9 @@ def load_schedules(path: Path = SCHEDULES_PATH) -> dict[str, Any]:
                     out["days"][did] = validate_day_config(did, fixed)
                 except ValueError:
                     out["days"][did] = default_day_config()
+    blocked = single_only_groups(raw)
+    out["singleOnlyGroups"] = sorted(blocked)
+    _remove_single_only_assignments(out["days"], blocked)
     master_enabled = _resolve_master_enabled(raw, out["days"])
     out["masterEnabled"] = master_enabled
     if not master_enabled:
@@ -377,14 +419,14 @@ def auto_assign_groups_evenly(
     schedules: dict[str, Any],
     target_days: list[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """전체 활성 노선 그룹을 지정 요일들에 작업량 기준으로 균등 자동 배정한다."""
+    """예약 대상 그룹을 지정 요일들에 작업량 기준으로 균등 자동 배정한다."""
     updated = deepcopy(schedules)
     raw_targets = target_days if target_days is not None else updated.get("autoAssignDays")
     days_to_use = _normalize_day_list(raw_targets)
     if not days_to_use:
         raise ValueError("자동 배정할 요일을 1개 이상 선택하세요.")
 
-    grouped = c.group_routes(routes)
+    grouped = scheduled_groups(routes, schedules)
     updated["autoAssignDays"] = list(days_to_use)
     for did in DAY_IDS:
         updated["days"][did]["groups"] = []
@@ -424,7 +466,7 @@ def sync_routes_into_schedules(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """현재 노선 목록 기준으로 삭제/중지 그룹을 정리하고, 신규 미배정 그룹을 가장 여유 있는 요일에 자동 편입한다."""
     updated = deepcopy(schedules)
-    grouped = c.group_routes(routes)
+    grouped = scheduled_groups(routes, schedules)
     valid_groups = set(grouped.keys())
     removed: list[dict[str, str]] = []
     added: list[dict[str, str]] = []
@@ -551,7 +593,7 @@ def clear_day_groups(schedules: dict[str, Any], day_id: str) -> dict[str, Any]:
 
 
 def compute_assignment_summary(routes: list[dict], schedules: dict[str, Any]) -> dict[str, Any]:
-    grouped = c.group_routes(routes)
+    grouped = scheduled_groups(routes, schedules)
     all_groups = sorted(grouped.keys(), reverse=True)
     days_cfg = (schedules or {}).get("days") or {}
     master_on = bool((schedules or {}).get("masterEnabled", True))
@@ -596,6 +638,7 @@ def compute_assignment_summary(routes: list[dict], schedules: dict[str, Any]) ->
     unassigned_cnt = len(unassigned_groups)
     return {
         "totalGroups": total,
+        "singleOnlyGroups": sorted(single_only_groups(schedules).intersection(c.group_routes(routes))),
         "assignedCount": total - unassigned_cnt,
         "unassignedCount": unassigned_cnt,
         "unassignedGroups": unassigned_groups,
@@ -1335,7 +1378,7 @@ def run_scheduled_day(
         write_log(f"[공유방] 사전 동기화 건너뜀(로컬 캐시 사용): {exc}")
 
     routes = c.load_routes(routes_path)
-    grouped = c.group_routes(routes)
+    grouped = scheduled_groups(routes, schedules)
     valid_groups = [g for g in target_groups if g in grouped]
     missing_groups = [g for g in target_groups if g not in grouped]
     if not valid_groups:

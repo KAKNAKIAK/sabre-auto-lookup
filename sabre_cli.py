@@ -235,7 +235,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--apply-options-all", action="store_true", help="(하위 호환) 시각·조회기간·수화물 옵션은 기본적으로 전체 요일에 동일 적용됨")
     ap.add_argument("--schedule-enable-day", help="지정 요일 예약만 사용 켜기")
     ap.add_argument("--schedule-disable-day", help="지정 요일 예약만 사용 끄기")
-    ap.add_argument("--schedule-auto-assign", nargs="?", const="", default=None, help="지정 요일(쉼표 구분, 생략 시 저장된 배정 요일)에 전체 노선 그룹 균등 자동 배정")
+    ap.add_argument("--schedule-exclude", help="단일 전용으로 바꿀 그룹(쉼표 구분, 모든 요일에서 해제)")
+    ap.add_argument("--schedule-include", help="예약 대상으로 복귀할 그룹(쉼표 구분, 미배정)")
+    ap.add_argument("--schedule-auto-assign", nargs="?", const="", default=None, help="지정 요일(쉼표 구분, 생략 시 저장된 배정 요일)에 예약 대상 그룹 균등 자동 배정")
     ap.add_argument("--schedule-sync-routes", action="store_true", help="현재 노선 목록 기준으로 삭제 그룹 정리 및 신규 노선 자동 편입")
     ap.add_argument("--schedule-auto-sync", action="store_true", help="노선 추가·삭제 자동 반영 켜기")
     ap.add_argument("--no-schedule-auto-sync", action="store_true", help="노선 추가·삭제 자동 반영 끄기")
@@ -267,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.airline, args.days, args.start, args.end, args.routes,
                 args.status is not None, args.result_file, args.log_file, args.otp_retry, args.no_bg,
                 args.baggage, args.no_baggage, args.single_date, args.reserve_lowest, args.reserve_group, args.names,
-                args.schedule_list, args.schedule_set,
+                args.schedule_list, args.schedule_set, args.schedule_include, args.schedule_exclude,
                 args.schedule_enable_day, args.schedule_disable_day, args.schedule_sync,
                 args.schedule_auto_assign is not None, args.schedule_sync_routes,
                 args.schedule_auto_sync, args.no_schedule_auto_sync,
@@ -289,7 +291,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.schedule_status is not None:
         try:
-            res = sched.read_schedule_results(args.schedule_status or None, logs_dir=LOGS_DIR)
+            _, _, schedule_logs = _schedule_paths(resolve_routes_path(args.routes))
+            res = sched.read_schedule_results(args.schedule_status or None, logs_dir=schedule_logs)
         except ValueError as exc:
             _emit({"ok": False, "error": str(exc)})
             return 1
@@ -340,7 +343,8 @@ def main(argv: list[str] | None = None) -> int:
         _emit(out_payload)
         return 0
 
-    if (args.schedule_list or args.schedule_set or args.schedule_enable_day
+    if (args.schedule_include is not None or args.schedule_exclude is not None
+            or args.schedule_list or args.schedule_set or args.schedule_enable_day
             or args.schedule_disable_day or args.schedule_sync or args.schedule_clear
             or args.schedule_auto_assign is not None or args.schedule_sync_routes):
         return _handle_schedule_cli(args, routes_path)
@@ -688,6 +692,24 @@ def _build_room_manager(routes_path: Path) -> rm.RoomManager:
     return rm.RoomManager(routes_path, config_path=cfg_p)
 
 
+def _schedule_paths(routes_path: Path):
+    """포터블판 노선을 선택하면 해당 실행 파일과 같은 폴더의 예약 설정을 사용한다."""
+    folder = routes_path.resolve().parent
+    exe = folder / "항공운임 조회 (SABRE VER.).exe"
+    if exe.is_file() and folder == PORTABLE_DIR.resolve():
+        return folder / "sabre-schedules.json", folder / "sabre-config.json", folder / "logs"
+    return sched.SCHEDULES_PATH, CONFIG_PATH, LOGS_DIR
+
+
+def _schedule_runner(folder: Path, backend):
+    exe = folder.resolve() / "항공운임 조회 (SABRE VER.).exe"
+    if exe.is_file() and folder.resolve() == PORTABLE_DIR.resolve():
+        return {"mode": "frozen", "execute": str(exe), "workingDir": str(exe.parent),
+                "argumentsTemplate": "--run-schedule {day}", "scriptPath": "",
+                "taskFolder": backend.task_folder}
+    return sched.resolve_runner_spec(folder, task_folder=backend.task_folder)
+
+
 def _sync_schedules_file(routes_path: Path, routes: list[dict]) -> None:
     schedules_path = routes_path.parent / "sabre-schedules.json"
     if not schedules_path.exists():
@@ -696,7 +718,7 @@ def _sync_schedules_file(routes_path: Path, routes: list[dict]) -> None:
     updated, diff = sched.sync_routes_into_schedules(routes, current)
     if diff.get("changed"):
         be = sched.TaskSchedulerBackend()
-        spec = sched.resolve_runner_spec(schedules_path.parent, task_folder=be.task_folder)
+        spec = _schedule_runner(schedules_path.parent, be)
         sched.save_and_sync_schedules(updated, schedules_path=schedules_path, backend=be, runner_spec=spec)
 
 
@@ -787,11 +809,28 @@ def _handle_room_cli(args: argparse.Namespace, routes_path: Path) -> int:
 
 
 def _handle_schedule_cli(args: argparse.Namespace, routes_path: Path) -> int:
-    schedules_path = sched.SCHEDULES_PATH
+    schedules_path, _, schedule_logs = _schedule_paths(routes_path)
     backend = sched.TaskSchedulerBackend()
-    spec = sched.resolve_runner_spec(schedules_path.parent, task_folder=backend.task_folder)
+    spec = _schedule_runner(schedules_path.parent, backend)
     routes = c.load_routes(routes_path)
     schedules = sched.load_schedules(schedules_path)
+
+    if args.schedule_include is not None or args.schedule_exclude is not None:
+        try:
+            include = _split_csv(args.schedule_include or "")
+            exclude = _split_csv(args.schedule_exclude or "")
+            if not (include or exclude) or any((args.schedule_list, args.schedule_clear, args.schedule_set,
+                    args.schedule_run, args.schedule_sync, args.schedule_sync_routes, args.schedule_enable_day,
+                    args.schedule_disable_day, args.schedule_auto_assign is not None)):
+                raise ValueError("예약 대상 변경은 그룹을 지정해 다른 예약 명령과 별도로 실행하세요.")
+            updated = sched.update_schedule_targets(routes, schedules, include=include, exclude=exclude)
+            res = sched.save_and_sync_schedules(updated, schedules_path=schedules_path, backend=backend, runner_spec=spec)
+            if res.get("ok"):
+                res["assignmentSummary"] = sched.compute_assignment_summary(routes, res["schedules"])
+        except (ValueError, OSError) as exc:
+            res = {"ok": False, "error": str(exc)}
+        _emit(res)
+        return 0 if res.get("ok") else 1
 
     if args.schedule_clear:
         try:
@@ -811,7 +850,7 @@ def _handle_schedule_cli(args: argparse.Namespace, routes_path: Path) -> int:
             task_query_error = str(exc)
         summary = sched.compute_assignment_summary(routes, schedules)
         drift = sched.check_registration_drift(schedules, tasks, spec)
-        results = sched.read_schedule_results(logs_dir=LOGS_DIR)
+        results = sched.read_schedule_results(logs_dir=schedule_logs)
         _emit({
             "ok": True,
             "schedulesPath": str(schedules_path),
@@ -953,15 +992,16 @@ def _handle_schedule_run_cli(args: argparse.Namespace, routes_path: Path) -> int
         _emit({"ok": False, "error": str(exc)})
         return 1
 
+    schedules_path, schedule_config, schedule_logs = _schedule_paths(routes_path)
     if args.detach:
-        probe_lock = c.try_acquire_execution_lock(LOGS_DIR, source="cli_schedule_detach_probe")
+        probe_lock = c.try_acquire_execution_lock(schedule_logs, source="cli_schedule_detach_probe")
         if probe_lock is None:
-            owner = c.read_execution_owner(LOGS_DIR) or {}
+            owner = c.read_execution_owner(schedule_logs) or {}
             pid = int(owner.get("pid") or -1)
             _emit({"ok": False, "alreadyRunning": True, "pid": pid, "error": f"이미 실행 중인 조회가 있습니다(PID {pid})."})
             return 1
         probe_lock.release()
-        active_pid = _read_active_lock(LOGS_DIR)
+        active_pid = _read_active_lock(schedule_logs)
         if active_pid:
             _emit({"ok": False, "alreadyRunning": True, "pid": active_pid, "error": f"이미 실행 중인 배치가 있습니다(PID {active_pid})."})
             return 1
@@ -983,10 +1023,10 @@ def _handle_schedule_run_cli(args: argparse.Namespace, routes_path: Path) -> int
     code, payload = sched.run_scheduled_day(
         did,
         trigger="cli",
-        schedules_path=sched.SCHEDULES_PATH,
+        schedules_path=schedules_path,
         routes_path=routes_path,
-        config_path=CONFIG_PATH,
-        logs_dir=LOGS_DIR,
+        config_path=schedule_config,
+        logs_dir=schedule_logs,
         guard_clock=bool(getattr(args, "guard_clock", False)),
     )
     _emit(payload)

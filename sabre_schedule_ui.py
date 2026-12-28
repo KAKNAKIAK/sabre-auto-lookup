@@ -14,7 +14,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFrame,
     QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
-    QPlainTextEdit, QPushButton, QRadioButton, QScrollArea, QSizePolicy,
+    QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QRadioButton, QScrollArea, QSizePolicy,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -181,6 +181,74 @@ def _format_group_meta(rlist: list[dict[str, Any]], *, is_missing: bool = False)
     all_days = sorted({d for r in rlist for d in r.get("days", [])})
     days_txt = ",".join(f"+{d}" for d in all_days)
     return f"{'/'.join(regions)} · {days_txt} · {len(rlist)}개 노선"
+
+
+class ScheduleTargetsDialog(QDialog):
+    def __init__(self, parent, routes, schedules):
+        super().__init__(parent)
+        self.setWindowTitle("예약 조회 포함 설정")
+        self.resize(510, 590)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("체크한 그룹만 예약 조회에 포함합니다. 이 PC에만 적용됩니다."))
+        layout.addWidget(QLabel("체크 해제 시 모든 요일에서 빠지고 단일 조건 조회에는 남습니다."))
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("노선 그룹 검색")
+        self.search.setClearButtonEnabled(True)
+        layout.addWidget(self.search)
+        self.listing = QListWidget()
+        self.listing.setStyleSheet("QListWidget::item { padding: 5px 6px; }")
+        self.listing.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.days = sched.compute_assignment_summary(routes, schedules)["groupDays"]
+        self.initial = set(self.days)
+        self.items = {}
+        for group in sorted(c.group_routes(routes)):
+            item = QListWidgetItem(group)
+            item.setCheckState(Qt.CheckState.Checked if group in self.initial else Qt.CheckState.Unchecked)
+            self.listing.addItem(item)
+            self.items[group] = item
+        layout.addWidget(self.listing)
+        buttons = QHBoxLayout()
+        for text, checked in [("선택 그룹 포함", True), ("선택 그룹 제외", False)]:
+            btn = QPushButton(text)
+            btn.setAutoDefault(False)
+            btn.clicked.connect(lambda _, state=checked: self.set_selected(state))
+            buttons.addWidget(btn)
+        buttons.addWidget(QLabel("Ctrl / Shift로 여러 그룹 선택"))
+        layout.addLayout(buttons)
+        self.summary = QLabel()
+        layout.addWidget(self.summary)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        cancel = QPushButton("취소")
+        cancel.clicked.connect(self.reject)
+        self.apply_btn = QPushButton("적용")
+        self.apply_btn.clicked.connect(self.accept)
+        actions.addWidget(cancel)
+        actions.addWidget(self.apply_btn)
+        layout.addLayout(actions)
+        self.search.textChanged.connect(self.filter_items)
+        self.listing.itemChanged.connect(self.update_summary)
+        self.update_summary()
+
+    def filter_items(self, text):
+        for group, item in self.items.items():
+            item.setHidden(text.strip().upper() not in group)
+
+    def set_selected(self, checked):
+        self.listing.blockSignals(True)
+        for item in self.listing.selectedItems():
+            if not item.isHidden():
+                item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+        self.listing.blockSignals(False)
+        self.update_summary()
+
+    def update_summary(self):
+        current = {g for g, item in self.items.items() if item.checkState() == Qt.CheckState.Checked}
+        self.include = current - self.initial
+        self.exclude = self.initial - current
+        removed = sum(len(self.days[g]["assignedDays"]) for g in self.exclude)
+        self.summary.setText(f"예약 대상 {len(current)}   ·   단일 전용 {len(self.items)-len(current)}   ·   요일 배정 해제 {removed}건")
+        self.apply_btn.setEnabled(bool(self.include or self.exclude))
 
 
 class ScheduleWindow(QDialog):
@@ -381,11 +449,11 @@ class ScheduleWindow(QDialog):
         left_lay.setSpacing(0)
 
         view_bar = QWidget()
-        vb_lay = QHBoxLayout(view_bar)
+        vb_lay = QGridLayout(view_bar)
         vb_lay.setContentsMargins(10, 10, 10, 8)
         vb_lay.setSpacing(5)
 
-        self.all_view_btn = QPushButton("전체 (0)")
+        self.all_view_btn = QPushButton("예약 대상 (0)")
         self.all_view_btn.setObjectName("CardToggle")
         self.all_view_btn.setMinimumHeight(32)
         self.all_view_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -412,13 +480,23 @@ class ScheduleWindow(QDialog):
         self.auto_assign_btn.setMinimumHeight(32)
         self.auto_assign_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.auto_assign_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.auto_assign_btn.setToolTip("체크한 요일들에 전체 노선 그룹을 조회 부담이 고르도록 자동 분배합니다.")
+        self.auto_assign_btn.setToolTip("체크한 요일들에 예약 대상 그룹을 조회 부담이 고르도록 자동 분배합니다.")
         self.auto_assign_btn.clicked.connect(self._auto_assign_groups_action)
 
-        vb_lay.addWidget(self.all_view_btn)
-        vb_lay.addWidget(self.unassigned_view_btn)
-        vb_lay.addWidget(self.clear_day_btn)
-        vb_lay.addWidget(self.auto_assign_btn)
+        self.single_view_btn = QPushButton("단일 전용 (0)")
+        self.single_view_btn.clicked.connect(lambda: self.select_view("single"))
+        self.targets_btn = QPushButton("예약 조회 포함")
+        self.targets_btn.clicked.connect(self.edit_targets)
+        for btn in (self.single_view_btn, self.targets_btn):
+            btn.setObjectName("CardToggle")
+            btn.setMinimumHeight(32)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        vb_lay.addWidget(self.all_view_btn, 0, 0)
+        vb_lay.addWidget(self.unassigned_view_btn, 0, 1)
+        vb_lay.addWidget(self.single_view_btn, 0, 2)
+        vb_lay.addWidget(self.targets_btn, 1, 0)
+        vb_lay.addWidget(self.clear_day_btn, 1, 1)
+        vb_lay.addWidget(self.auto_assign_btn, 1, 2)
         left_lay.addWidget(view_bar)
 
         sep = QFrame()
@@ -552,7 +630,8 @@ class ScheduleWindow(QDialog):
         summary = sched.compute_assignment_summary(routes, self.draft)
         total = summary["totalGroups"]
         unassigned = summary["unassignedCount"]
-        self.all_view_btn.setText(f"전체 ({total})")
+        self.all_view_btn.setText(f"예약 대상 ({total})")
+        self.single_view_btn.setText(f"단일 전용 ({len(summary['singleOnlyGroups'])})")
         self.unassigned_view_btn.setText(f"미배정 ({unassigned})")
         self._refresh_master_toggle_btn()
 
@@ -619,6 +698,7 @@ class ScheduleWindow(QDialog):
         self.empty_days_lbl.setVisible(not selected_days)
 
         self._set_card_active(self.all_view_btn, self.view_mode == "all")
+        self._set_card_active(self.single_view_btn, self.view_mode == "single")
         self._set_card_active(self.unassigned_view_btn, self.view_mode == "unassigned")
 
         master_on = bool(self.draft.get("masterEnabled", True))
@@ -649,8 +729,27 @@ class ScheduleWindow(QDialog):
     def _on_day_card_click(self, day_id: str, _event) -> None:
         self.select_day(day_id)
 
+    def edit_targets(self):
+        routes = self._current_routes()
+        dialog = ScheduleTargetsDialog(self, routes, self.draft)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        previous = self.draft
+        try:
+            self.draft = sched.update_schedule_targets(
+                routes, previous, include=dialog.include, exclude=dialog.exclude)
+            self._build_validated_draft()
+            ok, error = self._sync_tasks_quietly()
+        except (ValueError, OSError) as exc:
+            self.draft = previous
+            QMessageBox.warning(self, "예약 대상 저장 실패", str(exc))
+            return
+        self.refresh_routes()
+        if not ok:
+            QMessageBox.warning(self, "예약 동기화 실패", error)
+
     def select_view(self, mode: str) -> None:
-        if mode not in ("all", "unassigned"):
+        if mode not in ("all", "unassigned", "single"):
             return
         self.view_mode = mode
         self._refresh_day_list()
@@ -694,7 +793,7 @@ class ScheduleWindow(QDialog):
             self.clear_day_btn.setCursor(
                 Qt.CursorShape.PointingHandCursor if can_clear else Qt.CursorShape.ArrowCursor
             )
-            self.group_scroll.setEnabled(self.view_mode in ("all", "unassigned") or has_days)
+            self.group_scroll.setEnabled(self.view_mode in ("all", "unassigned", "single") or has_days)
         finally:
             self._syncing_detail = False
 
@@ -758,7 +857,6 @@ class ScheduleWindow(QDialog):
 
     def _build_validated_draft(self) -> dict[str, Any]:
         candidate = deepcopy(self.draft)
-        candidate["autoSyncRoutes"] = True
         master_on = bool(candidate.get("masterEnabled", True))
         candidate["masterEnabled"] = master_on
         for dcfg in candidate["days"].values():
@@ -772,7 +870,6 @@ class ScheduleWindow(QDialog):
             validated = self._build_validated_draft()
         except ValueError:
             return False
-        self.draft["autoSyncRoutes"] = True
         self.draft["masterEnabled"] = validated["masterEnabled"]
         self.draft["autoAssignDays"] = list(validated["autoAssignDays"])
         for did, dcfg in validated["days"].items():
@@ -946,7 +1043,7 @@ class ScheduleWindow(QDialog):
         QMessageBox.information(
             self,
             "노선 자동 배정 완료",
-            f"전체 {stats['totalGroups']}개 노선 그룹을 균등 배정했습니다.\n({day_summary}){tail}",
+            f"예약 대상 {stats['totalGroups']}개 노선 그룹을 균등 배정했습니다.\n({day_summary}){tail}",
         )
 
     def _on_quit_shortcut(self) -> None:
@@ -994,12 +1091,14 @@ class ScheduleWindow(QDialog):
 
         self._load_day_into_detail(self.current_day)
 
-        if self.view_mode in ("all", "unassigned"):
+        if self.view_mode in ("all", "unassigned", "single"):
             is_all = self.view_mode == "all"
             if is_all:
-                all_names = sorted(grouped.keys(), reverse=True)
+                all_names = sorted(summary["groupDays"], reverse=True)
                 missing_all = [g for g in summary["missingGroups"] if g not in grouped]
                 target_list = missing_all + all_names
+            elif self.view_mode == "single":
+                target_list = summary["singleOnlyGroups"]
             else:
                 target_list = sorted(summary["unassignedGroups"], reverse=True)
 
@@ -1026,7 +1125,11 @@ class ScheduleWindow(QDialog):
                 combo = QComboBox()
                 combo.setFixedWidth(128)
                 avail_days = [d for d in assign_days if d not in set(assigned_days)]
-                if not has_days:
+                if self.view_mode == "single":
+                    badge_txt = "단일 전용"
+                    combo.addItem("예약 제외")
+                    combo.setEnabled(False)
+                elif not has_days:
                     combo.addItem("배정 요일 없음", "")
                     combo.setEnabled(False)
                 elif not avail_days:
@@ -1261,7 +1364,6 @@ class ScheduleWindow(QDialog):
     def save_schedules_action(self) -> bool:
         self._normalize_input_fields()
         self.draft = sched.apply_common_options(self.draft, self._current_common_options())
-        self.draft["autoSyncRoutes"] = True
         master_on = bool(self.draft.get("masterEnabled", True))
         self.draft["masterEnabled"] = master_on
         for dcfg in self.draft["days"].values():

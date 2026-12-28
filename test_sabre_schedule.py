@@ -93,6 +93,58 @@ class ScheduleTest(unittest.TestCase):
             }),
         ]
 
+    def test_portable_schedule_targets_use_same_folder(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            rp = folder / "sabre-routes.json"
+            c.save_routes(rp, self._sample_routes())
+            exe = folder / "항공운임 조회 (SABRE VER.).exe"
+            exe.touch()
+            with patch.object(cli, "PORTABLE_DIR", folder), patch.object(
+                    sched, "TaskSchedulerBackend", return_value=_FakeBackend()), redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["--routes", str(rp), "--schedule-exclude", "ICN-TAO"]), 0)
+            cfg = sched.load_schedules(folder / "sabre-schedules.json")
+            self.assertEqual(cfg["singleOnlyGroups"], ["ICN-TAO"])
+            self.assertEqual(cfg["registeredTarget"]["execute"], str(exe.resolve()))
+
+    def test_single_only_cli_and_sync(self):
+        routes = self._sample_routes()
+        with tempfile.TemporaryDirectory() as td:
+            sp = Path(td) / "sabre-schedules.json"
+            rp = Path(td) / "sabre-routes.json"
+            c.save_routes(rp, routes)
+            original = rp.read_bytes()
+            payload = sched.default_schedules_payload()
+            for day in ("mon", "tue"):
+                payload["days"][day].update(enabled=True, groups=["ICN-TAO", "ICN-DAD"])
+            sched.save_schedules(sp, payload)
+
+            def run(*args, code=0):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    self.assertEqual(cli.main([*args, "--routes", str(rp)]), code, buf.getvalue())
+                return json.loads(buf.getvalue())
+
+            with patch.object(sched, "SCHEDULES_PATH", sp), patch.object(
+                    sched, "TaskSchedulerBackend", return_value=_FakeBackend()):
+                run("--schedule-exclude", "icn-tao")
+                cfg = sched.load_schedules(sp)
+                self.assertEqual(cfg["singleOnlyGroups"], ["ICN-TAO"])
+                for day in ("mon", "tue"):
+                    self.assertEqual(cfg["days"][day]["groups"], ["ICN-DAD"])
+                self.assertFalse(sched.sync_routes_into_schedules(routes, cfg)[1]["changed"])
+                run("--schedule-set", "mon", "--schedule-add-groups", "ICN-TAO", code=1)
+                run("--schedule-exclude", "UNKNOWN", code=1)
+                summary = run("--schedule-auto-assign", "mon,tue")["assignmentSummary"]
+                self.assertEqual(summary["totalGroups"], 1)
+                self.assertEqual(summary["unassignedCount"], 0)
+                self.assertEqual(summary["singleOnlyGroups"], ["ICN-TAO"])
+                run("--schedule-exclude", "ICN-DAD,ICN-TAO")
+                self.assertFalse(any(d["enabled"] for d in sched.load_schedules(sp)["days"].values()))
+                back = run("--schedule-include", "ICN-DAD,ICN-TAO")["assignmentSummary"]
+                self.assertEqual(back["unassignedCount"], 2)
+                self.assertEqual(rp.read_bytes(), original)
+
     def test_validation_assignment_apply_and_secrets_guard(self):
         self.assertEqual(sched.normalize_day_id("월요일"), "mon")
         self.assertEqual(sched.normalize_day_id("토"), "sat")
@@ -574,7 +626,27 @@ class ScheduleTest(unittest.TestCase):
                 self.assertTrue(hasattr(win, "clear_day_btn"))
                 self.assertEqual(win.view_mode, "all")
                 self.assertTrue(bool(win.all_view_btn.property("active")))
-                self.assertEqual(win.all_view_btn.text(), "전체 (2)")
+                self.assertEqual(win.all_view_btn.text(), "예약 대상 (2)")
+                def edit_targets(dialog):
+                    dialog.listing.selectAll()
+                    dialog.search.setText("TAO")
+                    dialog.set_selected(False)
+                    self.assertEqual(dialog.exclude, {"ICN-TAO"})
+                    return dialog.DialogCode.Accepted
+                with patch.object(sui.ScheduleTargetsDialog, "exec", edit_targets):
+                    win.edit_targets()
+                self.assertEqual(sched.load_schedules(sp)["singleOnlyGroups"], ["ICN-TAO"])
+                self.assertEqual(win.displayed_groups, ["ICN-DAD"])
+                win.single_view_btn.click()
+                self.assertEqual(win.displayed_groups, ["ICN-TAO"])
+                self.assertFalse(win.move_combos["ICN-TAO"].isEnabled())
+                def restore(dialog):
+                    dialog.listing.selectAll()
+                    dialog.set_selected(True)
+                    return dialog.DialogCode.Accepted
+                with patch.object(sui.ScheduleTargetsDialog, "exec", restore):
+                    win.edit_targets()
+                win.all_view_btn.click()
                 self.assertEqual(win.unassigned_view_btn.text(), "미배정 (2)")
                 self.assertEqual(win.day_meta_lbls["mon"].text(), "0개 그룹")
                 self.assertNotIn(":", win.day_meta_lbls["mon"].text())

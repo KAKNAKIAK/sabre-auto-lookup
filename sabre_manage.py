@@ -242,6 +242,10 @@ class ManageWindow(QDialog):
         self.probe_stop_btn.clicked.connect(self._probe_stop.set)
         btns.addWidget(exp_btn)
         btns.addWidget(imp_btn)
+        self.targets_btn = QPushButton("예약 조회 포함")
+        self.targets_btn.setToolTip("주간 예약 편성에서 노선 그룹별 예약 조회 포함 여부를 변경합니다.")
+        self.targets_btn.clicked.connect(self.edit_schedule_targets)
+        btns.addWidget(self.targets_btn)
         btns.addWidget(self.probe_btn)
         btns.addWidget(self.probe_stop_btn)
         btns.addSpacing(8)
@@ -251,6 +255,10 @@ class ManageWindow(QDialog):
         self.refresh_table()
         self.search_edit.installEventFilter(self)
         self.table.setFocus()
+
+    def edit_schedule_targets(self):
+        self.app.open_schedule_window()
+        self.app.schedule_win.edit_targets()
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
         table = getattr(self, "table", None)
