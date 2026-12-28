@@ -10,12 +10,13 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QFrame,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox,
     QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 import sabre_core as c
+import sabre_schedule as sched
 import sabre_terminal as t
 from sabre_room_ui import PinPromptDialog
 from sabre_ui import (
@@ -174,9 +175,13 @@ class ManageWindow(QDialog):
         top.addWidget(self.count_lbl)
         lay.addLayout(top)
 
-        self.table = QTableWidget(0, len(MANAGE_COLS))
+        # 논리 열 순서는 CSV·붙여넣기와 동일하게 유지하고 표시 위치만 옮긴다.
+        self.target_col = len(MANAGE_COLS)
+        self._muted_rows = set()
+        self.target_checks = {}
+        self.table = QTableWidget(0, self.target_col + 1)
         self.table.setObjectName("ManageTable")
-        self.table.setHorizontalHeaderLabels(list(MANAGE_HEADERS))
+        self.table.setHorizontalHeaderLabels([*MANAGE_HEADERS, "예약 조회"])
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(32)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
@@ -196,6 +201,11 @@ class ManageWindow(QDialog):
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for col, w in enumerate(COL_WIDTHS):
             self.table.setColumnWidth(col, w)
+
+        hdr.moveSection(self.target_col, 1)
+        self.table.setColumnWidth(self.target_col, 86)
+        self.table.horizontalHeaderItem(self.target_col).setToolTip(
+            "체크 해제 시 모든 요일에서 제외됩니다. 다시 체크하면 미배정으로 돌아옵니다.")
 
         table_card = QFrame()
         table_card.setObjectName("TableCard")
@@ -242,7 +252,7 @@ class ManageWindow(QDialog):
         self.probe_stop_btn.clicked.connect(self._probe_stop.set)
         btns.addWidget(exp_btn)
         btns.addWidget(imp_btn)
-        self.targets_btn = QPushButton("예약 조회 포함")
+        self.targets_btn = QPushButton("예약 조회 일괄 설정")
         self.targets_btn.setToolTip("주간 예약 편성에서 노선 그룹별 예약 조회 포함 여부를 변경합니다.")
         self.targets_btn.clicked.connect(self.edit_schedule_targets)
         btns.addWidget(self.targets_btn)
@@ -255,6 +265,38 @@ class ManageWindow(QDialog):
         self.refresh_table()
         self.search_edit.installEventFilter(self)
         self.table.setFocus()
+
+    def _set_target(self, group, checked):
+        include, exclude = ([group], []) if checked else ([], [group])
+        try:
+            win = self.app.schedule_win
+            if win is not None and win.isVisible():
+                win.apply_targets(include=include, exclude=exclude)
+                return
+            path = self.app.schedules_path
+            current = sched.load_schedules(path)
+            updated = sched.update_schedule_targets(
+                self.app.routes, current, include=include, exclude=exclude)
+            if any(current["days"][d]["enabled"] != updated["days"][d]["enabled"]
+                   for d in sched.DAY_IDS):
+                result = sched.save_and_sync_schedules(updated, schedules_path=path)
+                if not result["ok"]:
+                    raise RuntimeError(result["error"])
+            else:
+                sched.save_schedules(path, updated)
+        except (OSError, ValueError, RuntimeError) as exc:
+            QMessageBox.warning(self, "예약 조회 변경 실패", str(exc))
+        finally:
+            self.refresh_targets()
+
+    def refresh_targets(self):
+        blocked = sched.single_only_groups(sched.load_schedules(self.app.schedules_path))
+        self._muted_rows.clear()
+        for row, (group, check) in self.target_checks.items():
+            check.setChecked(check.isEnabled() and group not in blocked)
+            if group in blocked:
+                self._muted_rows.update(range(row, row + self.table.rowSpan(row, 0)))
+        self._update_row_highlight()
 
     def edit_schedule_targets(self):
         self.app.open_schedule_window()
@@ -420,6 +462,8 @@ class ManageWindow(QDialog):
     def _apply_group_spans(self) -> None:
         self.table.clearSpans()
         self._row_base_bg.clear()
+        self.target_checks.clear()
+        available = c.group_routes(self.app.routes)
         count = self.table.rowCount()
         even_bg = QBrush(QColor("#ffffff"))
         odd_bg = QBrush(QColor("#f1f5f9"))
@@ -458,15 +502,31 @@ class ManageWindow(QDialog):
                         cell.setForeground(base_fg)
             if end - row > 1:
                 self.table.setSpan(row, 0, end - row, 1)
+                self.table.setSpan(row, self.target_col, end - row, 1)
+            group = c.route_group(self.app.routes[idx])
+            holder = QWidget()
+            layout = QHBoxLayout(holder)
+            layout.setContentsMargins(0, 0, 0, 0)
+            check = QCheckBox()
+            check.setCursor(Qt.CursorShape.PointingHandCursor)
+            check.setAccessibleName(f"{group} 예약 조회")
+            check.setEnabled(group in available)
+            check.setToolTip("해제하면 모든 요일에서 제외됩니다. 다시 체크하면 미배정으로 돌아옵니다."
+                             if group in available else "사용 중인 유효 노선이 없습니다.")
+            check.clicked.connect(lambda checked, g=group: self._set_target(g, checked))
+            layout.addWidget(check, 0, Qt.AlignmentFlag.AlignCenter)
+            self.table.setCellWidget(row, self.target_col, holder)
+            self.target_checks[row] = (group, check)
             band += 1
             row = end
-        self._update_row_highlight()
+        self.refresh_targets()
 
     def _update_row_highlight(self) -> None:
         active_rows = self._selected_visual_rows()
         hl_bg = QBrush(QColor("#fee2e2"))
         hl_fg = QBrush(QColor("#991b1b"))
         base_fg = QBrush(QColor("#0f172a"))
+        muted = QBrush(QColor("#737e90"))
         for r in range(self.table.rowCount()):
             is_active = r in active_rows
             base_bg = self._row_base_bg.get(r, QBrush(QColor("#ffffff")))
@@ -481,7 +541,7 @@ class ManageWindow(QDialog):
                     cell.setForeground(hl_fg)
                 else:
                     cell.setBackground(base_bg)
-                    cell.setForeground(base_fg)
+                    cell.setForeground(muted if r in self._muted_rows else base_fg)
 
     def on_cell_double_click(self, row: int, col: int) -> None:
         self.start_row_edit(row, focus_col=col)
@@ -497,7 +557,7 @@ class ManageWindow(QDialog):
             r, col = self.table.currentRow(), self.table.currentColumn()
             if r >= 0 and col >= 0:
                 coords = [(r, col)]
-        return sorted(set(coords))
+        return sorted({(r, col) for r, col in coords if col != self.target_col})
 
     def copy_selected_cells(self) -> str:
         if self.edit_state:
@@ -551,6 +611,8 @@ class ManageWindow(QDialog):
         if not rows_in:
             return False
         coords = self._selected_cell_coords()
+        if not force_append and start_row is None and not coords and self.table.currentColumn() == self.target_col:
+            return False
         if not force_append and start_row is None and not coords and len(rows_in) == 1 and len(rows_in[0]) == 1:
             return False
         # force_append(빈 공간/신규 행 붙여넣기)는 복사된 모든 행을 신규 노선으로 추가한다.
@@ -700,6 +762,8 @@ class ManageWindow(QDialog):
         self.start_row_edit(row, focus_col=0)
 
     def start_row_edit(self, row: int, focus_col: int = 0) -> None:
+        if focus_col == self.target_col:
+            return
         if self.edit_state:
             if self.edit_state["row"] == row:
                 w = self.edit_state["widgets"].get(MANAGE_COLS[focus_col])
@@ -711,6 +775,9 @@ class ManageWindow(QDialog):
         if row < 0 or row >= self.table.rowCount():
             return
         # 인라인 편집 중에는 병합된 노선그룹을 개별 행으로 펼쳐 개별 수정할 수 있게 한다.
+        for first in self.target_checks:
+            self.table.removeCellWidget(first, self.target_col)
+        self.target_checks.clear()
         self.table.clearSpans()
         index = self._row_route_index(row)
         if index is not None:

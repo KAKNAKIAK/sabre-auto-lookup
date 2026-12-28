@@ -93,6 +93,62 @@ class ScheduleTest(unittest.TestCase):
             }),
         ]
 
+    def test_manage_inline_schedule_checkbox(self):
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        import sabre_app as app_mod
+
+        qt = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rp, cp, sp = (root / f"sabre-{k}.json" for k in ("routes", "config", "schedules"))
+            routes = self._sample_routes()
+            routes.insert(1, dict(routes[0], depFlight="KE845"))
+            c.save_routes(rp, routes)
+            original = rp.read_bytes()
+            payload = sched.default_schedules_payload()
+            for day in ("mon", "wed"):
+                payload["days"][day].update(enabled=True, groups=["ICN-TAO"])
+            sched.save_schedules(sp, payload)
+            with patch.object(app_mod, "ROUTES_PATH", rp), patch.object(app_mod, "CONFIG_PATH", cp), patch.object(
+                    sched, "TaskSchedulerBackend", return_value=_FakeBackend()), patch.object(QMessageBox, "warning") as warn:
+                gui = app_mod.App()
+                mgr = gui.manage_win = app_mod.ManageWindow(gui)
+                mgr.show()
+                qt.processEvents()
+                try:
+                    table = mgr.table
+                    self.assertEqual(table.horizontalHeader().visualIndex(mgr.target_col), 1)
+                    self.assertEqual(table.rowSpan(0, mgr.target_col), 2)
+                    self.assertEqual(len(mgr.target_checks), 2)
+                    check = mgr.target_checks[0][1]
+                    self.assertTrue(check.isChecked())
+                    check.click()
+                    self.assertIsNone(gui.schedule_win)
+                    self.assertEqual(mgr._muted_rows, {0, 1})
+                    saved = sched.load_schedules(sp)
+                    self.assertEqual(saved["singleOnlyGroups"], ["ICN-TAO"])
+                    self.assertFalse(any(d["groups"] for d in saved["days"].values()))
+                    table.selectAll()
+                    self.assertEqual(len(mgr.copy_selected_cells().splitlines()[0].split("\t")), len(app_mod.MANAGE_COLS))
+                    mgr.start_row_edit(1, 1)
+                    mgr.cancel_row_edit()
+                    mgr.search_edit.setText("KE845")
+                    self.assertFalse(mgr.target_checks[0][1].isChecked())
+                    mgr.target_checks[0][1].click()
+                    self.assertFalse(sched.load_schedules(sp)["singleOnlyGroups"])
+                    gui.open_schedule_window()
+                    mgr.target_checks[0][1].click()
+                    self.assertEqual(gui.schedule_win.single_view_btn.text(), "단일 전용 (1)")
+                    gui.schedule_win.apply_targets(include=["ICN-TAO"])
+                    self.assertTrue(mgr.target_checks[0][1].isChecked())
+                    self.assertEqual(rp.read_bytes(), original)
+                    warn.assert_not_called()
+                finally:
+                    if gui.schedule_win:
+                        gui.schedule_win.close()
+                    mgr.close()
+                    gui.hide()
+
     def test_portable_schedule_targets_use_same_folder(self):
         with tempfile.TemporaryDirectory() as td:
             folder = Path(td)

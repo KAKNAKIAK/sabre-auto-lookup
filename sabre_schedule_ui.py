@@ -254,6 +254,7 @@ class ScheduleTargetsDialog(QDialog):
 class ScheduleWindow(QDialog):
     """월~일 노선 그룹 주간 예약 편성 창."""
 
+    targets_changed = Signal()
     bg_sync_done_signal = Signal(int, bool, str, object, object)
 
     def __init__(
@@ -734,10 +735,13 @@ class ScheduleWindow(QDialog):
         dialog = ScheduleTargetsDialog(self, routes, self.draft)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        self.apply_targets(include=dialog.include, exclude=dialog.exclude)
+
+    def apply_targets(self, *, include=(), exclude=()):
         previous = self.draft
         try:
             self.draft = sched.update_schedule_targets(
-                routes, previous, include=dialog.include, exclude=dialog.exclude)
+                self._current_routes(), previous, include=include, exclude=exclude)
             self._build_validated_draft()
             ok, error = self._sync_tasks_quietly()
         except (ValueError, OSError) as exc:
@@ -745,6 +749,7 @@ class ScheduleWindow(QDialog):
             QMessageBox.warning(self, "예약 대상 저장 실패", str(exc))
             return
         self.refresh_routes()
+        self.targets_changed.emit()
         if not ok:
             QMessageBox.warning(self, "예약 동기화 실패", error)
 

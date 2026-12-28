@@ -101,6 +101,7 @@ class App(QMainWindow):
         self.resize(1120, 640)
         self.stop = threading.Event()
         self.pause = threading.Event()
+        self.schedules_path = ROUTES_PATH.parent / "sabre-schedules.json"
         self.room_mgr = rm.RoomManager(ROUTES_PATH, config_path=CONFIG_PATH)
         self.routes = c.load_routes(ROUTES_PATH)
         self._route_undo_stack: list[tuple[str, list[dict]]] = []
@@ -483,13 +484,18 @@ class App(QMainWindow):
         self.manage_win = ManageWindow(self)
         self.manage_win.show()
 
+    def _refresh_manage_targets(self):
+        if self.manage_win is not None and self.manage_win.isVisible() and not self.manage_win.edit_state:
+            self.manage_win.refresh_targets()
+
     def open_schedule_window(self) -> None:
         if self.schedule_win is not None and self.schedule_win.isVisible():
             self.schedule_win.showNormal()
             self.schedule_win.raise_()
             self.schedule_win.activateWindow()
             return
-        self.schedule_win = ScheduleWindow(self)
+        self.schedule_win = ScheduleWindow(self, schedules_path=self.schedules_path)
+        self.schedule_win.targets_changed.connect(self._refresh_manage_targets)
         self.schedule_win.show()
 
     def _save_routes_file(self) -> None:
