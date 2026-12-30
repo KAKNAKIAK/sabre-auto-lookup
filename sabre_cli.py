@@ -210,7 +210,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--days", help="항공일수(+N) 필터 쉼표 구분 (예: 2,3)")
     ap.add_argument("--start", help="조회 시작일 YYYY-MM-DD (기본: 오늘+3일)")
     ap.add_argument("--end", help="조회 종료일 YYYY-MM-DD (생략 시 노선별 종료일)")
-    ap.add_argument("--routes", help="노선 JSON 파일 경로 지정 (기본: 같은 폴더의 sabre-routes.json)")
+    ap.add_argument("--routes", help="노선 JSON 파일 경로 지정 (오픈조는 returnOrigin 지정, 기본: 같은 폴더의 sabre-routes.json)")
     ap.add_argument("--undo-routes", action="store_true", help="최근 백업으로 노선 목록(sabre-routes.json) 1단계 되돌리기")
     ap.add_argument("--no-bg", action="store_true", help="브라우저 창을 최소화하지 않음")
     ap.add_argument("--baggage", action="store_true", help="수화물포함조회 적용")
@@ -446,6 +446,9 @@ def main(argv: list[str] | None = None) -> int:
                 return {
                     "routeGroup": p["routeGroup"],
                     "flightPair": p["flightPair"],
+                    "origin": p["origin"],
+                    "destination": p["destination"],
+                    "returnOrigin": p["returnOrigin"],
                     "depDate": p["depDate"].isoformat(),
                     "retDate": p["retDate"].isoformat(),
                     "depClass": p["depClass"],

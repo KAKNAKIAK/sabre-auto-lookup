@@ -53,11 +53,12 @@ FIELDS = (
     ("조회종료일", "endDate"),
     ("조회인원", "pax"),
     ("조회클래스", "bookingClass"),
+    ("귀국 출발지", "returnOrigin"),
 )
-MANAGE_COLS = tuple(k for _, k in FIELDS) + ("fareOnly", "enabled")
-MANAGE_HEADERS = tuple(lbl for lbl, _ in FIELDS) + ("운임만", "사용")
-COL_WIDTHS = (150, 70, 70, 70, 100, 100, 110, 118, 118, 80, 88, 134, 80)
-SEARCH_KEYS = ("routeGroup", "origin", "destination", "airline", "depFlight", "retFlight")
+MANAGE_COLS = tuple(k for _, k in FIELDS[:-1]) + ("fareOnly", "enabled", "returnOrigin")
+MANAGE_HEADERS = tuple(lbl for lbl, _ in FIELDS[:-1]) + ("운임만", "사용", "귀국 출발지")
+COL_WIDTHS = (150, 70, 70, 70, 100, 100, 110, 118, 118, 80, 88, 134, 80, 106)
+SEARCH_KEYS = ("routeGroup", "origin", "destination", "airline", "depFlight", "retFlight", "returnOrigin")
 FARE_CHOICES = ("FARE KRW", "TOTAL KRW")
 ENABLED_CHOICES = ("사용", "중지")
 
@@ -911,6 +912,8 @@ def clear_remembered_login(path: Path = CONFIG_PATH) -> None:
 
 
 def show(route: dict, key: str) -> str:
+    if key == "returnOrigin":
+        return str(route.get(key) or "").strip().upper()
     if key == "routeGroup":
         return c.route_group(route)
     if key == "startDate":
@@ -920,6 +923,19 @@ def show(route: dict, key: str) -> str:
     if key == "bookingClass":
         return c.route_class(route)
     return ", ".join(map(str, route[key])) if key == "days" else str(route[key])
+
+
+def edit_show(route: dict, key: str) -> str:
+    """자동 귀국 공항 접미사는 편집/클립보드 원본 그룹에 넣지 않는다."""
+    return str(route.get("routeGroup") or "") if key == "routeGroup" else show(route, key)
+
+
+def route_path_label(route: dict) -> str:
+    origin = str(route.get("origin") or "").strip().upper()
+    destination = str(route.get("destination") or "").strip().upper()
+    if not origin or not destination:
+        return ""
+    return f"출국 {origin}–{destination} / 귀국 {c.return_origin(route)}–{origin}"
 
 
 def add_months(base: date, months: int) -> date:
@@ -1165,6 +1181,7 @@ def _format_booking_plan_summary(plan: dict) -> str:
     fare_val = plan.get("fare")
     fare_txt = f" · KRW {int(fare_val):,}" if isinstance(fare_val, int) else ""
     return (
+        (f"{route_path_label(plan)}  |  " if c.return_origin(plan) != plan.get("destination", "") else "") +
         f"{plan.get('routeGroup', '')} · {plan.get('flightPair', '')}  |  "
         f"출발 {dep_d} ({plan.get('depClass', '')}) · 귀국 {ret_d} ({plan.get('retClass', '')})  |  "
         f"{int(plan.get('pax') or 1)}명{fare_txt}"

@@ -35,7 +35,7 @@ from sabre_ui import (
     SingleDateResultDialog, ToastOverlay, add_months, apply_theme, clear_remembered_login,
     format_date_edit, get_backup_settings, get_output_root, get_ui_theme, has_saved_login,
     has_saved_output_root, load_app_icon, mask_secret, matches_route_query,
-    read_config, save_backup_settings, save_login_config, save_output_root,
+    read_config, route_path_label, save_backup_settings, save_login_config, save_output_root,
     save_ui_theme, toggle_window_maximize, validate_output_dir,
 )
 
@@ -1058,6 +1058,7 @@ class App(QMainWindow):
             for route in grouped[group]:
                 for days in route["days"]:
                     cb = QCheckBox(f"{c.flight_pair_label(route)} +{days}")
+                    cb.setToolTip(route_path_label(route))
                     cb.stateChanged.connect(self.update_detail_states)
                     card_lay.addWidget(cb)
                     self.job_entries.append((group, cb, route, days))
@@ -1082,7 +1083,7 @@ class App(QMainWindow):
                 cb.setText(pair if single_mode else f"{pair} +{days}")
                 matched = matches_route_query(route, query)
                 if matched and single_mode:
-                    skey = (route["airline"], route["depFlight"], route["retFlight"],
+                    skey = (route["origin"], route["destination"], c.return_origin(route), route["airline"], route["depFlight"], route["retFlight"],
                             c.route_pax(route), c.route_class(route), c.route_fare_only(route))
                     if skey in seen_single:
                         matched = False
@@ -1547,7 +1548,7 @@ class App(QMainWindow):
             planned = []
             span_days = (end - start).days
             for r, _d in jobs:
-                key = (c.route_group(r), r["origin"], r["destination"], r["airline"],
+                key = (c.route_group(r), r["origin"], r["destination"], c.return_origin(r), r["airline"],
                        r["depFlight"], r["retFlight"], c.route_class(r), c.route_fare_only(r))
                 if key not in seen_routes:
                     seen_routes.add(key)
@@ -1695,6 +1696,7 @@ class App(QMainWindow):
                     msg = (
                         f"{mode_txt}\n\n"
                         f"노선: {res['routeGroup']} · {res['flightPair']}\n"
+                        f"{route_path_label(plan)}\n"
                         f"출발: {res['depDate']} ({res['depClass']} 클래스)\n"
                         f"귀국: {res['retDate']} ({res['retClass']} 클래스)\n"
                         f"인원: {res['pax']}명\n\n"

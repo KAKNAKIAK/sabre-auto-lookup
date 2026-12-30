@@ -34,13 +34,23 @@ DEST_REGION = {"CKG": "중경", "HKT": "푸켓", "CNX": "치앙마이", "GUM": "
                "DAD": "다낭", "CXR": "나트랑", "PQC": "푸꾸옥", "HAN": "하노이", "SGN": "호치민"}
 
 
+def return_origin(route: dict) -> str:
+    value = str(route.get("returnOrigin") or "").strip().upper()
+    return value or str(route.get("destination") or "").strip().upper()
+
+
+def _return_suffix(route: dict) -> str:
+    airport = return_origin(route)
+    return f"@{airport}" if airport and airport != str(route.get("destination") or "").strip().upper() else ""
+
+
 def route_group(route: dict) -> str:
     rg = str(route.get("routeGroup") or "").strip().upper()
-    if rg:
-        return rg
     org = str(route.get("origin") or "").strip().upper()
     dst = str(route.get("destination") or "").strip().upper()
-    return f"{org}-{dst}" if (org and dst) else ""
+    base = rg or (f"{org}-{dst}" if org and dst else "")
+    suffix = _return_suffix(route)
+    return base + suffix if base and not base.endswith(suffix) else base
 
 
 def route_region(route: dict) -> str:
@@ -291,7 +301,8 @@ def higher_economy_classes(classes: dict[str, int], current_cls: str, pax: int =
 
 
 def sell_state(
-    text: str, airline: str = "", number: int = 0, day: str = "", pax: int = 1, cls: str = ""
+    text: str, airline: str = "", number: int = 0, day: str = "", pax: int = 1, cls: str = "",
+    airport_pair: str = ""
 ) -> str:
     cls_u = cls.strip().upper()
     al_u = airline.strip().upper()
@@ -307,7 +318,8 @@ def sell_state(
             and (not day_u or day_u in ln.upper())
         ]
         if seg_lines:
-            matched_lines = [ln_u for ln_u in seg_lines if cls_flt_re.search(ln_u)]
+            matched_lines = [ln_u for ln_u in seg_lines if cls_flt_re.search(ln_u)
+                             and (not airport_pair or re.search(rf"\b{re.escape(airport_pair)}\b", ln_u))]
             if not matched_lines:
                 return "error"
             for ln_u in matched_lines:
@@ -318,6 +330,8 @@ def sell_state(
                     return "sold"
             return "error"
     up = re.sub(r"\s+", " ", text.upper())
+    if airport_pair and not re.search(rf"\b{re.escape(airport_pair)}\b", up):
+        return "error"
     if re.search(r"\b(UC|UN|LL|HL|NO)\d+\b|UNABLE", up):
         return "sold"
     if re.search(rf"\b(SS|HK|GK){pax}\b", up):
@@ -332,7 +346,9 @@ def sell_state(
 
 
 def parse_wpncb(text: str, airline: str, origin: str, dest: str, out_no: int = 0, ret_no: int = 0,
-                out_d: str = "", ret_d: str = "", *, pax: int = 1, fare_only: bool = True) -> int | str:
+                out_d: str = "", ret_d: str = "", *, pax: int = 1, fare_only: bool = True,
+                return_origin: str = "") -> int | str:
+    inbound = return_origin or dest
     up = re.sub(r"[ \t]+", " ", text.upper())
     if fare_only:
         # UI 표("1- KRW340000")와 API 원본("FARE KRW 364000") 모두 지원하며 TOTAL/TAX는 제외한다.
@@ -350,7 +366,7 @@ def parse_wpncb(text: str, airline: str, origin: str, dest: str, out_no: int = 0
     segs_ok = True
     if has_seg_lines and out_no and ret_no:
         seg1 = re.search(rf"\b1 {airline}\s*0*{out_no} ?[A-Z]? {out_d}\b[^\n]*\b{origin}{dest}\b[^\n]*\b(SS|HK|GK){pax}\b", up)
-        seg2 = re.search(rf"\b2 {airline}\s*0*{ret_no} ?[A-Z]? {ret_d}\b[^\n]*\b{dest}{origin}\b[^\n]*\b(SS|HK|GK){pax}\b", up)
+        seg2 = re.search(rf"\b2 {airline}\s*0*{ret_no} ?[A-Z]? {ret_d}\b[^\n]*\b{inbound}{origin}\b[^\n]*\b(SS|HK|GK){pax}\b", up)
         segs_ok = bool(seg1 and seg2)
     adt_m = re.search(r"(?:^|\n)\s*ADT-(\d+)\b", up)
     pax_ok = True if not adt_m else (int(adt_m.group(1)) == pax)
@@ -371,6 +387,19 @@ def parse_wpncb(text: str, airline: str, origin: str, dest: str, out_no: int = 0
             wpnc_tbl_ok = c_org != c_dst and org_match and dst_match and calc_match
     # 세그 2줄이 있으면 편명·날짜·공항·인원으로 검증하고, 세그 없는 WPNC 응답은 CITY 매핑 또는 출·귀국일+왕복 운임표 구조로 검증한다.
     route_ok = segs_ok if (has_seg_lines and out_no and ret_no) else ((out_leg and ret_leg) or wpnc_tbl_ok)
+    if inbound != dest:
+        # 접힌 운임 카드도 지상 구간 양끝과 귀국 출발 도시를 모두 확인한다.
+        if has_seg_lines:
+            route_ok = bool(out_no and ret_no and segs_ok and pax_ok)
+        else:
+            inbound_city = CITY.get(inbound, inbound)
+            calc = " ".join(up.split())
+            route_ok = bool(re.search(
+                rf"\b{city} {airline} (?:{dest}|{dest_city})[^/]*?//\s*"
+                rf"(?:{inbound}|{inbound_city}) {airline} (?:{city}|{origin})", calc))
+            route_ok = route_ok and bool(out_d and ret_d and pax_ok and re.search(
+                rf"\b{airline} [A-Z] {re.escape(out_d)}\b", up) and re.search(
+                rf"\b{airline} [A-Z] {re.escape(ret_d)}\b", up))
     if fare and route_ok and (has_seg_lines or pax_ok):
         return int(fare.group(1).replace(",", ""))
     if any(p in up for p in WPNCB_SOLD):
@@ -555,6 +584,7 @@ def build_lowest_booking_plan(
         "airline": airline,
         "origin": str(route.get("origin") or "").strip().upper(),
         "destination": str(route.get("destination") or "").strip().upper(),
+        "returnOrigin": return_origin(route),
         "depFlight": str(route.get("depFlight") or "").strip().upper(),
         "retFlight": str(route.get("retFlight") or "").strip().upper(),
         "depDate": dep_d,
@@ -587,7 +617,7 @@ def build_lowest_booking_plans_by_group(
 
 
 def output_path(route: dict, days: int, today: date, root: Path | str | None = None) -> Path:
-    name = f"{today:%Y%m%d} 조회_{route['origin']}{route['destination']}_{route['airline']}_플러스{days}.xlsx"
+    name = f"{today:%Y%m%d} 조회_{route['origin']}{route['destination']}{_return_suffix(route)}_{route['airline']}_플러스{days}.xlsx"
     base = Path(str(root).strip()) if str(root or "").strip() else OUTPUT_ROOT
     return base / route_region(route) / name
 
@@ -748,6 +778,8 @@ def save_group_summaries(grouped_done: dict[str, list[tuple[dict, int, Path]]], 
 def basis_text(route: dict, days: int) -> str:
     region = route_region(route)
     dest = "충칭" if region == "중경" else region
+    if _return_suffix(route):
+        dest += f" ({route['destination']} IN, {return_origin(route)} OUT)"
     return f"{ORIGIN_LABEL.get(route['origin'], route['origin'])}/{dest} {route['airline']} *+ {days} 조회기준"
 
 
@@ -779,7 +811,12 @@ def verify_workbook(path: Path, basis: str, start: date, end: date) -> None:
 
 
 def load_routes(path: Path) -> list[dict]:
-    return json.loads(path.read_text(encoding="utf-8")).get("routes", []) if path.exists() else []
+    routes = json.loads(path.read_text(encoding="utf-8")).get("routes", []) if path.exists() else []
+    for route in routes:
+        inbound = str(route.get("returnOrigin") or "").strip().upper()
+        if inbound and (not re.fullmatch(r"[A-Z]{3}", inbound) or inbound == route.get("origin")):
+            raise ValueError("귀국 출발지는 최초 출발지와 다른 공항 코드 3자로 입력하세요.")
+    return routes
 
 
 DEFAULT_BACKUP_CFG = {"enabled": True, "intervalMinutes": 0, "keepCount": 20}
@@ -939,11 +976,13 @@ CSV_COLUMNS = (
     ("조회클래스", "bookingClass"),
     ("운임기준", "fareOnly"),
     ("사용", "enabled"),
+    ("귀국 출발지", "returnOrigin"),
 )
 _CSV_ALIASES = {
     **{ko: key for ko, key in CSV_COLUMNS},
     **{key: key for _, key in CSV_COLUMNS},
     "항공일수(+N)": "days",
+    "귀국출발지": "returnOrigin",
     "운임만": "fareOnly",
     "지역명": "region",
     "region": "region",
@@ -979,7 +1018,7 @@ def export_routes_csv(path: Path, routes: list[dict]) -> None:
         w.writerow([ko for ko, _ in CSV_COLUMNS])
         for r in routes:
             w.writerow([
-                route_group(r),
+                r.get("routeGroup") or route_group(r),
                 r["origin"],
                 r["destination"],
                 r["airline"],
@@ -992,6 +1031,7 @@ def export_routes_csv(path: Path, routes: list[dict]) -> None:
                 route_class(r),
                 "FARE KRW" if route_fare_only(r) else "TOTAL KRW",
                 "사용" if r.get("enabled", True) else "중지",
+                r.get("returnOrigin", ""),
             ])
 
 
@@ -1044,6 +1084,9 @@ def import_routes_csv(path: Path) -> list[dict]:
 
 
 def is_complete_route(route: dict) -> bool:
+    if _return_suffix(route) and (not re.fullmatch(r"[A-Z]{3}", return_origin(route))
+                                  or return_origin(route) == route.get("origin")):
+        return False
     keys = ("origin", "destination", "airline", "depFlight", "retFlight")
     if not all(str(route.get(k) or "").strip() for k in keys):
         return False
@@ -1082,6 +1125,12 @@ def normalize_route(form: dict, *, allow_partial: bool = False) -> dict:
     if booking_class and not re.fullmatch(r"[A-Z]", booking_class):
         raise ValueError("조회클래스는 영문 1글자(예: Y, M, Q) 또는 빈칸으로 입력하세요.")
     group = route_group({**route, "routeGroup": form.get("routeGroup", "")})
+    inbound = str(form.get("returnOrigin") or "").strip().upper()
+    if inbound and inbound != route["destination"]:
+        if not re.fullmatch(r"[A-Z]{3}", inbound) or inbound == route["origin"]:
+            raise ValueError("귀국 출발지는 최초 출발지와 다른 공항 코드 3자(예: HKG)로 입력하세요.")
+        route["returnOrigin"] = inbound
+        group = group.removesuffix(f"@{inbound}")
     region = str(form.get("region") or "").strip() or DEST_REGION.get(route["destination"], route["destination"])
     return {
         "routeGroup": group,

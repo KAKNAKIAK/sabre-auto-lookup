@@ -41,6 +41,7 @@ FIELD_LABELS_KO: tuple[tuple[str, str], ...] = (
     ("routeGroup", "노선그룹"),
     ("origin", "출발지"),
     ("destination", "도착지"),
+    ("returnOrigin", "귀국 출발지"),
     ("airline", "항공사"),
     ("depFlight", "출국편"),
     ("retFlight", "귀국편"),
@@ -184,6 +185,16 @@ def make_actor_tag(uid: str) -> str:
 def _canon_route(route: dict) -> dict:
     """비교·직렬화용 노선 딕셔너리 정규화(기존 키 구조 보존)."""
     src = dict(route)
+    inbound = str(src.get("returnOrigin") or "").strip().upper()
+    if inbound:
+        if not re.fullmatch(r"[A-Z]{3}", inbound) or inbound == src.get("origin"):
+            raise ValueError("귀국 출발지는 최초 출발지와 다른 공항 코드 3자로 입력하세요.")
+        if inbound != str(src.get("destination") or "").strip().upper():
+            src["returnOrigin"] = inbound
+        else:
+            src.pop("returnOrigin", None)
+    else:
+        src.pop("returnOrigin", None)
     if "days" in src and isinstance(src["days"], list):
         src["days"] = sorted({int(x) for x in src["days"]})
     return src

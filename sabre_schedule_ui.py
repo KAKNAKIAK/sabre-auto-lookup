@@ -22,7 +22,7 @@ import sabre_core as c
 import sabre_schedule as sched
 from sabre_ui import (
     CONFIG_PATH, ROUTES_PATH, bind_alt_enter, format_date_edit,
-    has_saved_login, matches_route_query, read_config,
+    has_saved_login, matches_route_query, read_config, route_path_label,
 )
 
 
@@ -204,6 +204,7 @@ class ScheduleTargetsDialog(QDialog):
         for group in sorted(c.group_routes(routes)):
             item = QListWidgetItem(group)
             item.setCheckState(Qt.CheckState.Checked if group in self.initial else Qt.CheckState.Unchecked)
+            item.setToolTip("\n".join(route_path_label(r) for r in c.group_routes(routes)[group]))
             self.listing.addItem(item)
             self.items[group] = item
         layout.addWidget(self.listing)
@@ -1291,7 +1292,9 @@ class ScheduleWindow(QDialog):
         items = (
             []
             if is_missing
-            else [f"• {c.flight_pair_label(route)} +{days}" for route in rlist for days in route.get("days", [])]
+            else [f"• {c.flight_pair_label(route)} +{days}"
+                  + (f" · {route_path_label(route)}" if c.return_origin(route) != route.get("destination") else "")
+                  for route in rlist for days in route.get("days", [])]
         )
         if not items:
             empty_lbl = QLabel("등록된 세부 노선이 없습니다.")

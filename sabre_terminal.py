@@ -425,6 +425,7 @@ def _upgrade_for_baggage(
     if bag is None or all(bag):
         return fare
     airline, org, dst = route["airline"], route["origin"], route["destination"]
+    inbound = c.return_origin(route)
     out_no, ret_no = c.flight_no(route["depFlight"], airline), c.flight_no(route["retFlight"], airline)
     pax, fare_only = c.route_pax(route), c.route_fare_only(route)
     d1, d2 = c.ddmmm(dep), c.ddmmm(ret)
@@ -438,7 +439,8 @@ def _upgrade_for_baggage(
     if bag_cache is None:
         bag_cache = {}
         term._bag_cache = bag_cache
-    cache = bag_cache.setdefault((airline, org, dst), {"nil": set(), "ok": "", "order": []})
+    price_kwargs = {"return_origin": inbound} if inbound != dst else {}
+    cache = bag_cache.setdefault((airline, org, dst, inbound), {"nil": set(), "ok": "", "order": []})
     for i in (0, 1):
         if not bag[i]:
             cache["nil"].add(cur[i])
@@ -450,7 +452,7 @@ def _upgrade_for_baggage(
         if cands[idx] is not None:
             return cands[idx]
         if rows[idx] is None:
-            d_leg, frm, to, no = (dep, org, dst, out_no) if idx == 0 else (ret, dst, org, ret_no)
+            d_leg, frm, to, no = (dep, org, dst, out_no) if idx == 0 else (ret, inbound, org, ret_no)
             rows[idx] = find_flight(term, f"1{c.ddmmm(d_leg)}{frm}{to}¥{airline}", airline, no, c.ddmmm(d_leg), settle)
         if rows[idx] is None:
             cands[idx] = []
@@ -472,7 +474,7 @@ def _upgrade_for_baggage(
 
     def price_current() -> tuple[int | str, str]:
         txt = term.cmd("WP", settle=settle)
-        val = c.parse_wpncb(txt, airline, org, dst, out_no, ret_no, d1, d2, pax=pax, fare_only=fare_only)
+        val = c.parse_wpncb(txt, airline, org, dst, out_no, ret_no, d1, d2, pax=pax, fare_only=fare_only, **price_kwargs)
         return val, txt
 
     # 이전 날짜에서 확인한 첫 수하물 포함 클래스 사이에 미검증 클래스가 없으면 가용조회 없이 바로 점프한다.
@@ -569,12 +571,14 @@ def _price_itinerary(
     ret: date | None = None,
     avail_rows: list[dict | None] | None = None,
 ) -> int | str:
+    inbound = c.return_origin(route) if route is not None else dst
+    price_kwargs = {"return_origin": inbound} if inbound != dst else {}
     price_cmd = getattr(term, "_price_cmd", "WPNCB")
     text = term.cmd(price_cmd, settle=settle)
     if "NO LOWER FARE" in text.upper() and not FARE_PRESENT_RE.search(text):
         text = term.cmd("WP", settle=settle)
     term._last_wpncb = text
-    res = c.parse_wpncb(text, airline, org, dst, out_no, ret_no, d1, d2, pax=pax, fare_only=fare_only)
+    res = c.parse_wpncb(text, airline, org, dst, out_no, ret_no, d1, d2, pax=pax, fare_only=fare_only, **price_kwargs)
     if isinstance(res, int):
         term._last_reason = ""
         if include_baggage and route is not None and dep is not None and ret is not None:
@@ -587,7 +591,7 @@ def _price_itinerary(
                 if "NO LOWER FARE" in rebook_txt.upper() and not FARE_PRESENT_RE.search(rebook_txt):
                     rebook_txt = term.cmd("WP", settle=settle)
                 term._last_wpncb = rebook_txt
-                res2 = c.parse_wpncb(rebook_txt, airline, org, dst, out_no, ret_no, d1, d2, pax=pax, fare_only=fare_only)
+                res2 = c.parse_wpncb(rebook_txt, airline, org, dst, out_no, ret_no, d1, d2, pax=pax, fare_only=fare_only, **price_kwargs)
                 return _upgrade_for_baggage(
                     term, route, dep, ret, rebook_txt, res2 if isinstance(res2, int) else res, settle,
                     avail_rows=avail_rows, prechecked_bag=bag,
@@ -604,12 +608,13 @@ def _query_long_sell(
 ) -> int | str:
     """가용조회 2회를 생략하고 (첫날 I -> 0§0 / 2일차+ XI§0§0) -> WPNC(B) 2~3단계로 고속 조회한다."""
     airline, org, dst = route["airline"], route["origin"], route["destination"]
+    inbound = c.return_origin(route)
     out_no, ret_no = c.flight_no(route["depFlight"], airline), c.flight_no(route["retFlight"], airline)
     pax, req_cls, fare_only = c.route_pax(route), c.route_class(route), c.route_fare_only(route)
     cls = req_cls or "Y"
     ret = dep + timedelta(days)
     d1, d2 = c.ddmmm(dep), c.ddmmm(ret)
-    sell_pair = f"0{airline}{out_no}{cls}{d1}{org}{dst}NN{pax}§0{airline}{ret_no}{cls}{d2}{dst}{org}NN{pax}"
+    sell_pair = f"0{airline}{out_no}{cls}{d1}{org}{dst}NN{pax}§0{airline}{ret_no}{cls}{d2}{inbound}{org}NN{pax}"
     if getattr(term, "_has_itin", False):
         ch = term.cmd(f"XI§{sell_pair}", settle=settle)
         if "NO ITIN" in ch.upper():
@@ -637,6 +642,7 @@ def _query_via_avail(
     term: Terminal, route: dict, days: int, dep: date, settle: float, *, include_baggage: bool = False
 ) -> int | str:
     airline, org, dst = route["airline"], route["origin"], route["destination"]
+    inbound = c.return_origin(route)
     out_no, ret_no = c.flight_no(route["depFlight"], airline), c.flight_no(route["retFlight"], airline)
     pax, req_cls, fare_only = c.route_pax(route), c.route_class(route), c.route_fare_only(route)
     ret = dep + timedelta(days)
@@ -645,7 +651,7 @@ def _query_via_avail(
         return c.ERR
     term._has_itin = False
     avail_rows: list[dict | None] = []
-    for leg, d, frm, to, no in (("출국편", dep, org, dst, out_no), ("귀국편", ret, dst, org, ret_no)):
+    for leg, d, frm, to, no in (("출국편", dep, org, dst, out_no), ("귀국편", ret, inbound, org, ret_no)):
         row = find_flight(term, f"1{c.ddmmm(d)}{frm}{to}¥{airline}", airline, no, c.ddmmm(d), settle)
         if row is None:
             if getattr(term, "_avail_valid", False):
@@ -875,8 +881,9 @@ def query_by_korea_dates(
     if arr > dep:
         prev_ret = arr - timedelta(1)
         airline, org, dst = route["airline"], route["origin"], route["destination"]
+        inbound = c.return_origin(route)
         ret_no = c.flight_no(route["retFlight"], airline)
-        row = find_flight(term, f"1{c.ddmmm(prev_ret)}{dst}{org}¥{airline}", airline, ret_no, c.ddmmm(prev_ret), 0.25)
+        row = find_flight(term, f"1{c.ddmmm(prev_ret)}{inbound}{org}¥{airline}", airline, ret_no, c.ddmmm(prev_ret), 0.25)
         if row and row.get("nextDay"):
             return _query_roundtrip_detail(term, route, dep, prev_ret, include_baggage=include_baggage)
     term._last_reason = first_reason
@@ -930,6 +937,7 @@ def _sell_exact_segments(term: Terminal, plan: dict, settle: float = 0.25, log=N
     airline = str(plan["airline"]).strip().upper()
     org = str(plan["origin"]).strip().upper()
     dst = str(plan["destination"]).strip().upper()
+    inbound = c.return_origin(plan)
     out_no = c.flight_no(plan["depFlight"], airline)
     ret_no = c.flight_no(plan["retFlight"], airline)
     dep_cls = str(plan["depClass"]).strip().upper()
@@ -942,19 +950,21 @@ def _sell_exact_segments(term: Terminal, plan: dict, settle: float = 0.25, log=N
     if "IGD" not in term.cmd("I", settle=settle).upper():
         raise RuntimeError("여정 초기화(I) 응답이 없습니다.")
 
-    sell_pair = f"0{airline}{out_no}{dep_cls}{d1}{org}{dst}NN{pax}§0{airline}{ret_no}{ret_cls}{d2}{dst}{org}NN{pax}"
+    sell_pair = f"0{airline}{out_no}{dep_cls}{d1}{org}{dst}NN{pax}§0{airline}{ret_no}{ret_cls}{d2}{inbound}{org}NN{pax}"
+    out_check = {"airport_pair": org + dst} if inbound != dst else {}
+    ret_check = {"airport_pair": inbound + org} if inbound != dst else {}
     ch = term.cmd(sell_pair, settle=settle)
     if ch.strip() and not LONG_SELL_FAIL_RE.search(ch):
         if (
-            c.sell_state(ch, airline, out_no, d1, pax=pax, cls=dep_cls) == "ok"
-            and c.sell_state(ch, airline, ret_no, d2, pax=pax, cls=ret_cls) == "ok"
+            c.sell_state(ch, airline, out_no, d1, pax=pax, cls=dep_cls, **out_check) == "ok"
+            and c.sell_state(ch, airline, ret_no, d2, pax=pax, cls=ret_cls, **ret_check) == "ok"
         ):
             return ch
         # UI 축약 확인 응답(예: 'SEG 2 SS T')인 경우 I로 지우지 않고 *I로 실제 여정 2줄을 검증한다.
         itin = term.cmd("*I", settle=settle)
         if (
-            c.sell_state(itin, airline, out_no, d1, pax=pax, cls=dep_cls) == "ok"
-            and c.sell_state(itin, airline, ret_no, d2, pax=pax, cls=ret_cls) == "ok"
+            c.sell_state(itin, airline, out_no, d1, pax=pax, cls=dep_cls, **out_check) == "ok"
+            and c.sell_state(itin, airline, ret_no, d2, pax=pax, cls=ret_cls, **ret_check) == "ok"
         ):
             log_fn("Long Sell 축약 응답 확인(*I 여정 2세그 검증 완료)")
             return itin
@@ -969,7 +979,7 @@ def _sell_exact_segments(term: Terminal, plan: dict, settle: float = 0.25, log=N
     outputs: list[str] = []
     for leg, d, d_str, frm, to, no, cls in (
         ("출국편", dep_d, d1, org, dst, out_no, dep_cls),
-        ("귀국편", ret_d, d2, dst, org, ret_no, ret_cls),
+        ("귀국편", ret_d, d2, inbound, org, ret_no, ret_cls),
     ):
         row = find_flight(term, f"1{d_str}{frm}{to}¥{airline}", airline, no, d_str, settle)
         if row is None:
@@ -980,10 +990,11 @@ def _sell_exact_segments(term: Terminal, plan: dict, settle: float = 0.25, log=N
         if rem < pax:
             raise RuntimeError(f"{leg} 최저가 클래스({cls}) 잔여석이 부족합니다 (필요 {pax}석 / 잔여 {rem}석).")
         sell_out = term.cmd(f"0{pax}{cls}{row['line']}", settle=settle)
-        if c.sell_state(sell_out, airline, no, d_str, pax=pax, cls=cls) != "ok":
+        leg_check = {"airport_pair": frm + to} if inbound != dst else {}
+        if c.sell_state(sell_out, airline, no, d_str, pax=pax, cls=cls, **leg_check) != "ok":
             # Short Sell에서도 축약 응답이 올 수 있으므로 *I로 한 번 더 확인한다.
             itin_chk = term.cmd("*I", settle=settle)
-            if c.sell_state(itin_chk, airline, no, d_str, pax=pax, cls=cls) != "ok":
+            if c.sell_state(itin_chk, airline, no, d_str, pax=pax, cls=cls, **leg_check) != "ok":
                 head = _diag_snippet(sell_out, 80)
                 raise RuntimeError(f"{leg} 세그 잡기 실패 ({d_str} {airline}{no} {cls} {pax}석: {head})")
             sell_out = itin_chk
@@ -1076,11 +1087,11 @@ def discover_last_end_dates(
     flight_last_cache: dict[tuple[str, str, str, int], date | None] = {}
 
     # 같은 편명이 시즌별로 2행 이상 분할돼 있으면 가장 마지막 행만 기본 업데이트 대상으로 본다.
-    latest_end_by_key: dict[tuple[str, str, str, str, str], str] = {}
+    latest_end_by_key: dict[tuple[str, str, str, str, str, str], str] = {}
     for r in all_routes:
         if not r.get("enabled", True):
             continue
-        k = (r.get("origin", ""), r.get("destination", ""), r.get("airline", ""), r.get("depFlight", ""), r.get("retFlight", ""))
+        k = (r.get("origin", ""), r.get("destination", ""), c.return_origin(r), r.get("airline", ""), r.get("depFlight", ""), r.get("retFlight", ""))
         ed = c.route_end_date(r)
         if ed and ed > latest_end_by_key.get(k, ""):
             latest_end_by_key[k] = ed
@@ -1192,12 +1203,13 @@ def discover_last_end_dates(
             if stop.is_set():
                 break
             al, org, dst = route["airline"], route["origin"], route["destination"]
+            inbound = c.return_origin(route)
             f_out, f_ret = c.flight_no(route["depFlight"], al), c.flight_no(route["retFlight"], al)
             max_d = max(route["days"])
             old_end = c.route_end_date(route)
             ex = date.fromisoformat(old_end) if old_end else None
             log(f"[{step}/{total}] {c.flight_pair_label(route)} 최종 조회일 탐색 중...")
-            last_ret = find_last_date(dst, org, al, f_ret, (ex + timedelta(max_d)) if ex else None)
+            last_ret = find_last_date(inbound, org, al, f_ret, (ex + timedelta(max_d)) if ex else None)
             final_end: date | None = None
             if last_ret is not None and not stop.is_set():
                 cand_out = last_ret - timedelta(max_d)
@@ -1209,7 +1221,7 @@ def discover_last_end_dates(
                     if last_out is not None:
                         final_end = min(last_out, cand_out)
             new_end = final_end.isoformat() if final_end else ""
-            rkey = (org, dst, al, route["depFlight"], route["retFlight"])
+            rkey = (org, dst, inbound, al, route["depFlight"], route["retFlight"])
             is_earlier_split = bool(old_end and latest_end_by_key.get(rkey, "") > old_end)
             results.append({
                 "index": idx,
@@ -1508,4 +1520,3 @@ def login_with_otp_retry(
         if auth_failed:
             return False, attempts, "아이디/비밀번호 오류로 로그인 중단"
     return False, attempts, "모바일 OTP 미승인으로 로그인 실패"
-

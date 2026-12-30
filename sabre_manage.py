@@ -21,7 +21,7 @@ import sabre_terminal as t
 from sabre_room_ui import PinPromptDialog
 from sabre_ui import (
     BASE_DIR, COL_WIDTHS, ENABLED_CHOICES, FARE_CHOICES, FIELDS,
-    MANAGE_COLS, MANAGE_HEADERS, EndDatePreviewDialog, bind_alt_enter,
+    MANAGE_COLS, MANAGE_HEADERS, EndDatePreviewDialog, bind_alt_enter, edit_show, route_path_label,
     format_date_edit, matches_route_query, show,
 )
 
@@ -202,6 +202,8 @@ class ManageWindow(QDialog):
         for col, w in enumerate(COL_WIDTHS):
             self.table.setColumnWidth(col, w)
 
+        self.table.horizontalHeaderItem(MANAGE_COLS.index("returnOrigin")).setToolTip(
+            "귀국편 출발 공항 코드 3자. 비우면 도착지에서 귀국합니다. 예: ICN–MFM / HKG–ICN")
         hdr.moveSection(self.target_col, 1)
         self.table.setColumnWidth(self.target_col, 86)
         self.table.horizontalHeaderItem(self.target_col).setToolTip(
@@ -402,13 +404,15 @@ class ManageWindow(QDialog):
             values = [
                 ("최저가" if k == "bookingClass" and not show(r, k)
                  else (main_start if k == "startDate" and not show(r, k) else show(r, k)))
-                for _, k in FIELDS
-            ] + ["FARE KRW" if c.route_fare_only(r) else "TOTAL KRW", "사용" if r.get("enabled", True) else "중지"]
+                for _, k in FIELDS[:-1]
+            ] + ["FARE KRW" if c.route_fare_only(r) else "TOTAL KRW",
+                 "사용" if r.get("enabled", True) else "중지", show(r, "returnOrigin")]
             for col, val in enumerate(values):
                 item = QTableWidgetItem(val)
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 if col == 0:
                     item.setData(Qt.ItemDataRole.UserRole, idx)
+                item.setToolTip(route_path_label(r))
                 self.table.setItem(row, col, item)
             shown += 1
         self._apply_group_spans()
@@ -574,7 +578,9 @@ class ManageWindow(QDialog):
             for col in cols:
                 if (r, col) in coord_set:
                     item = self.table.item(r, col)
-                    vals.append(item.text() if item is not None else "")
+                    idx = self._row_route_index(r)
+                    vals.append(edit_show(self.app.routes[idx], "routeGroup") if col == 0 and idx is not None
+                                else item.text() if item is not None else "")
                 else:
                     vals.append("")
             lines.append("\t".join(vals))
@@ -647,7 +653,7 @@ class ManageWindow(QDialog):
                 if dkey not in drafts:
                     src = self.app.routes[idx]
                     drafts[dkey] = {
-                        **{k: show(src, k) for _, k in FIELDS},
+                        **{k: edit_show(src, k) for _, k in FIELDS},
                         "region": src.get("region", ""),
                         "fareOnly": c.route_fare_only(src),
                         "enabled": bool(src.get("enabled", True)),
@@ -750,7 +756,7 @@ class ManageWindow(QDialog):
             return
         row = self.table.rowCount()
         self.table.insertRow(row)
-        defaults = ["", "", "", "", "", "", "", "", "", "4", "Y", "FARE KRW", "사용"]
+        defaults = ["", "", "", "", "", "", "", "", "", "4", "Y", "FARE KRW", "사용", ""]
         for col, val in enumerate(defaults):
             item = QTableWidgetItem(val)
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -782,7 +788,7 @@ class ManageWindow(QDialog):
         index = self._row_route_index(row)
         if index is not None:
             route = self.app.routes[index]
-            init = {k: show(route, k) for _, k in FIELDS}
+            init = {k: edit_show(route, k) for _, k in FIELDS}
             init["fareOnly"] = "FARE KRW" if c.route_fare_only(route) else "TOTAL KRW"
             init["enabled"] = "사용" if route.get("enabled", True) else "중지"
         else:
@@ -804,6 +810,9 @@ class ManageWindow(QDialog):
                     self.table,
                     on_multi_paste=lambda clip, c_idx=col: self._handle_inline_multi_paste(clip, c_idx),
                 )
+                if key == "returnOrigin":
+                    w.setPlaceholderText("빈칸 = 도착지")
+                    w.setToolTip("귀국편 출발 공항 코드 3자 (예: HKG). 빈칸이면 도착지 사용")
                 if key in ("startDate", "endDate"):
                     w.editingFinished.connect(lambda e=w: format_date_edit(e))
                     if key == "startDate":
