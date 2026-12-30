@@ -28,6 +28,20 @@ class FakeTerminal:
 
 
 class OpenTerminalTests(unittest.TestCase):
+    def test_period_uses_rebooking_price_for_open_jaw(self):
+        import tempfile
+        from pathlib import Path
+        for inbound, expected in [('HKG', 'WPNCB'), ('MFM', 'WPNC')]:
+            term = FakeTerminal('IGD')
+            def quote(*args, **kwargs):
+                self.assertEqual(term._price_cmd, expected)
+                return 470000
+            with tempfile.TemporaryDirectory() as folder, \
+                 patch.object(t, '_connect_or_relogin', return_value=term), \
+                 patch.object(t, 'query_date', side_effect=quote):
+                t.run_job(dict(ROUTE, returnOrigin=inbound), 4, DEP, DEP, DEP, Mock(),
+                          threading.Event(), out_path=Path(folder) / 'test.xlsx')
+
     def test_fast_and_replace(self):
         term = FakeTerminal('IGD', SEGS, PRICE, SEGS, PRICE)
         for _ in range(2):

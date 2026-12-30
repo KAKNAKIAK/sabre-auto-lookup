@@ -779,7 +779,7 @@ def run_job(route: dict, days: int, start: date, end: date, today: date, log, st
     path = out_path if out_path is not None else c.output_path(route, days, today, root=(cfg or {}).get("outputRoot"))
     basis = c.basis_text(route, days)
     term = _connect_or_relogin(cfg, log, stop, background, force_relogin=False)
-    term._price_cmd = "WPNC"
+    term._price_cmd = "WPNCB" if c.return_origin(route) != route["destination"] else "WPNC"
     term._has_itin = False
     results: dict = {}
     dates = [start + timedelta(n) for n in range((end - start).days + 1)]
@@ -798,7 +798,7 @@ def run_job(route: dict, days: int, start: date, end: date, today: date, log, st
                 log(f"{dep} 조회 중 세션 만료({exc}) -> 현재까지 {len(results)}일 저장 후 자동 재로그인")
                 term.close()
                 term = _connect_or_relogin(cfg, log, stop, background, force_relogin=True)
-                term._price_cmd = "WPNC"
+                term._price_cmd = "WPNCB" if c.return_origin(route) != route["destination"] else "WPNC"
                 term._has_itin = False
         return c.ERR
 
